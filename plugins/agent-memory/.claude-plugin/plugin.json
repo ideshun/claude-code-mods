@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {

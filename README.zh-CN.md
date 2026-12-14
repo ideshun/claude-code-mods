@@ -21,7 +21,7 @@ docs/           共用文档与截图（规划）
 | 插件 | 分类 | 功能 | 状态 |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.zh-CN.md) | UI / 计时 | 在每次完成回复的末尾显示总耗时、思考、回答与工具耗时 | v0.1.5 |
-| [agent-memory](plugins/agent-memory/README.zh-CN.md) | 记忆 / 专家 | 直连腾讯 Agent Memory，在输入框正上方提供带搜索过滤的团队/专家选择器、服务端默认专家同步、L3/L2 记忆召回、资产工具与记忆浏览面板 | v0.1.3 |
+| [agent-memory](plugins/agent-memory/README.zh-CN.md) | 记忆 / 专家 | 直连腾讯 Agent Memory，在输入框正上方提供带搜索过滤的团队/专家选择器、服务端默认专家同步、L3/L2 记忆召回、资产工具与记忆浏览面板 | v0.1.4 |
 
 `turn-timing` 提供 [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md) 和 [日本語](plugins/turn-timing/README.ja-JP.md) 文档；`agent-memory` 提供 [English](plugins/agent-memory/README.md) 和 [中文](plugins/agent-memory/README.zh-CN.md) 文档。
 

@@ -382,26 +382,37 @@ export function renderAgentMemoryPane({
                     : msg(locale, '没有匹配当前搜索条件的专家。', 'No experts match your filter.')}
                 </Text>
               ) : (
-                <Box flexDirection="column">
+                <Box flexDirection="column" gap="xs">
                   {filteredAgents.map(agent => {
                     const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === activeTeamId
                     const isDefault = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === activeTeamId
-                    const desc = agent.description ? truncate(agent.description, Math.max(18, maxWidth - 22)) : ''
+                    const desc = agent.description ? truncate(agent.description, Math.max(14, Math.min(28, maxWidth - 28))) : ''
                     return (
-                      <Button
-                        key={`am:pick:${agent.agentId}`}
-                        plain
-                        onPress={() => actions.selectAgent(activeTeamId, agent.agentId)}
+                      <Box
+                        key={`am:pane-row:${agent.agentId}`}
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        gap="sm"
                       >
-                        <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
-                        <Text size="footnote" weight={active ? 'semibold' : 'medium'}>{agent.name}</Text>
-                        {isDefault && (
-                          <Text color="claude" size="caption">{msg(locale, ' · 默认', ' · default')}</Text>
+                        <Button
+                          key={`am:pick:${agent.agentId}`}
+                          plain
+                          onPress={() => actions.selectAgent(activeTeamId, agent.agentId)}
+                        >
+                          <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
+                          <Text size="footnote" weight={active ? 'semibold' : 'medium'}>{truncate(agent.name, 26)}</Text>
+                          {desc !== '' && (
+                            <Text dimColor size="caption">{`  ${desc}`}</Text>
+                          )}
+                        </Button>
+                        {(active || isDefault) && (
+                          <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+                            {active && <Text color="success" size="caption">{msg(locale, '当前', 'current')}</Text>}
+                            {isDefault && <Text color="claude" size="caption">{msg(locale, '默认', 'default')}</Text>}
+                          </Box>
                         )}
-                        {desc !== '' && (
-                          <Text dimColor size="caption">{`  ${desc}`}</Text>
-                        )}
-                      </Button>
+                      </Box>
                     )
                   })}
                 </Box>

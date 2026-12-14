@@ -15,7 +15,7 @@ import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 
 export const NONE_AGENT_VALUE = '__none__'
-const MAX_DROPDOWN_ITEMS = 10
+const MAX_DROPDOWN_ITEMS = 8
 
 export type BarActions = {
   togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none'>) => Promise<void>
@@ -156,7 +156,7 @@ export function renderAbovePromptBar({
           <Text dimColor size="footnote">
             {msg(
               locale,
-              'Agent Memory 未配置 · 请在插件设置填写 Hub 地址与 User Key',
+              'Agent Memory 未配置 · 请在插件设置填写 Hub URL 与 User Key',
               'Agent Memory not configured · set Hub URL & User Key in plugin settings',
             )}
           </Text>
@@ -180,10 +180,10 @@ export function renderAbovePromptBar({
   const ownedAgents = rawAgents.filter(agent => agent.owned)
   const serverDefault = catalog.serverDefault
   const compact = e.props.bodyColumns < 72
-  const maxWidth = Math.max(36, e.props.bodyColumns - 6)
+  const descMax = Math.max(14, Math.min(30, e.props.bodyColumns - 52))
 
   const teamTriggerText = activeTeam
-    ? truncate(activeTeam.name, compact ? 14 : 22)
+    ? truncate(activeTeam.name, compact ? 10 : 16)
     : ui.loading
       ? msg(locale, '加载中…', 'Loading…')
       : msg(locale, '暂无团队', 'No teams')
@@ -196,23 +196,22 @@ export function renderAbovePromptBar({
     catalog.selection.agentId === serverDefault.agentId,
   )
 
+  // Keep the Expert trigger clean — never show "(default)" on the trigger itself.
   const agentTriggerText = catalog.selection
     ? selectionInActiveTeam
-      ? truncate(catalog.selection.agentName, compact ? 14 : 20)
-      : msg(
-        locale,
-        `当前: ${truncate(catalog.selection.agentName, compact ? 10 : 16)}`,
-        `Active: ${truncate(catalog.selection.agentName, compact ? 10 : 16)}`,
-      )
+      ? truncate(catalog.selection.agentName, compact ? 12 : 18)
+      : truncate(catalog.selection.agentName, compact ? 12 : 18)
     : msg(locale, '不使用专家', 'No expert')
 
-  const dotColor = ui.error || health.state === 'bad'
+  const dotColor = ui.error !== ''
     ? 'error'
     : ui.loading
       ? 'subtle'
       : catalog.selection
         ? (flags.injectMemory ? 'success' : 'warning')
-        : 'inactive'
+        : health.state === 'bad'
+          ? 'error'
+          : 'inactive'
 
   const alertText = ui.error || ui.proxyWarning
 
@@ -226,60 +225,29 @@ export function renderAbovePromptBar({
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
-        <Box flexDirection="row" alignItems="center" gap="xs" flexWrap="wrap">
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1}>
           <Text color={dotColor} size="caption">●</Text>
-          {picker === 'team' ? (
-            <Button
-              key="am:team"
-              variant="primary"
-              onPress={() => actions.togglePicker('team')}
-            >
-              <Text size="footnote" weight="medium">
-                {`${compact ? '' : `${msg(locale, '团队', 'Team')} · `}${teamTriggerText} ▴`}
-              </Text>
-            </Button>
-          ) : (
-            <Button
-              key="am:team"
-              variant="secondary"
-              onPress={() => actions.togglePicker('team')}
-            >
-              {!compact && <Text dimColor size="caption">{msg(locale, '团队 ', 'Team ')}</Text>}
-              <Text size="footnote" weight="medium">{teamTriggerText}</Text>
-              <Text dimColor size="caption"> ▾</Text>
-            </Button>
-          )}
+          <Button
+            key="am:team"
+            variant={picker === 'team' ? 'primary' : 'secondary'}
+            onPress={() => actions.togglePicker('team')}
+          >
+            <Text size="footnote" weight="medium">{`${teamTriggerText} ${picker === 'team' ? '▴' : '▾'}`}</Text>
+          </Button>
           <Text dimColor size="caption">/</Text>
-          {picker === 'agent' ? (
-            <Button
-              key="am:agent"
-              variant="primary"
-              onPress={() => actions.togglePicker('agent')}
-            >
-              <Text size="footnote" weight="medium">
-                {`${compact ? '' : `${msg(locale, '专家', 'Expert')} · `}${agentTriggerText} ▴`}
-              </Text>
-            </Button>
-          ) : (
-            <Button
-              key="am:agent"
-              variant="secondary"
-              onPress={() => actions.togglePicker('agent')}
-            >
-              {!compact && <Text dimColor size="caption">{msg(locale, '专家 ', 'Expert ')}</Text>}
-              <Text size="footnote" weight={catalog.selection ? 'medium' : 'regular'} dimColor={!catalog.selection}>
-                {agentTriggerText}
-              </Text>
-              {selectionInActiveTeam && activeIsServerDefault && (
-                <Text color="claude" size="caption">{msg(locale, ' · 默认', ' · def')}</Text>
-              )}
-              <Text dimColor size="caption"> ▾</Text>
-            </Button>
-          )}
+          <Button
+            key="am:agent"
+            variant={picker === 'agent' ? 'primary' : 'secondary'}
+            onPress={() => actions.togglePicker('agent')}
+          >
+            <Text size="footnote" weight={catalog.selection ? 'medium' : 'regular'}>
+              {`${agentTriggerText} ${picker === 'agent' ? '▴' : '▾'}`}
+            </Text>
+          </Button>
         </Box>
 
-        <Box flexDirection="row" alignItems="center" gap="xs">
+        <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
           {!compact && (
             <Button
               key="am:open-memory"
@@ -290,7 +258,6 @@ export function renderAbovePromptBar({
               <Text size="caption">{msg(locale, '记忆', 'Memory')}</Text>
             </Button>
           )}
-          {!compact && <Text dimColor size="caption">·</Text>}
           {!compact && (
             <Button
               key="am:refresh"
@@ -298,10 +265,9 @@ export function renderAbovePromptBar({
               dimColor
               onPress={() => actions.refresh()}
             >
-              <Text size="caption">{ui.loading ? msg(locale, '同步中…', 'Syncing…') : msg(locale, '刷新', 'Refresh')}</Text>
+              <Text size="caption">{ui.loading ? msg(locale, '同步中', 'Syncing') : msg(locale, '刷新', 'Refresh')}</Text>
             </Button>
           )}
-          {!compact && <Text dimColor size="caption">·</Text>}
           <Button
             key="am:open-pane"
             plain
@@ -315,119 +281,27 @@ export function renderAbovePromptBar({
 
       {picker === 'team' && (
         <Box
-          marginTop="xs"
-          borderStyle="round"
-          borderColor="promptBorder"
-          borderDimColor
-          paddingX="sm"
-          paddingY="xs"
+          marginTop="sm"
+          paddingTop="xs"
+          paddingBottom="xs"
+          paddingX="xs"
           flexDirection="column"
           gap="xs"
         >
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
-            <Text dimColor size="caption" weight="medium">
-              {msg(
-                locale,
-                `选择团队 (${filteredTeams.length}/${catalog.teams.length})`,
-                `Select team (${filteredTeams.length}/${catalog.teams.length})`,
-              )}
-            </Text>
-            <Box flexDirection="row" alignItems="center" gap="sm">
-              {barSearch !== '' && (
-                <Button
-                  key="am:bar-search-clear"
-                  plain
-                  dimColor
-                  onPress={() => actions.setBarSearch('')}
-                >
-                  <Text size="caption">{msg(locale, '清空搜索', 'Clear')}</Text>
-                </Button>
-              )}
-              <Button
-                key="am:bar-picker-close"
-                plain
-                dimColor
-                onPress={() => actions.closePicker()}
-              >
-                <Text size="caption">{msg(locale, '收起 ✕', 'Close ✕')}</Text>
-              </Button>
-            </Box>
-          </Box>
-
-          <Input
-            key="am:bar-search"
-            autoFocus
-            placeholder={msg(locale, '输入团队名称或 ID 搜索，回车选中首项…', 'Filter teams by name or ID, Enter to pick…')}
-            value={barSearch}
-            submitLabel={msg(locale, '选中', 'pick')}
-            onInput={value => void actions.setBarSearch(value)}
-            onSubmit={value => {
-              const top = filterTeams(catalog.teams, value)[0]
-              if (top) void actions.selectTeam(top.teamId)
-            }}
-          />
-
-          {visibleTeams.length === 0 ? (
-            <Text dimColor size="caption">
-              {catalog.teams.length === 0
-                ? (ui.loading ? msg(locale, '正在加载团队…', 'Loading teams…') : msg(locale, '暂无可见团队', 'No visible teams'))
-                : msg(locale, '没有匹配的团队，请换个关键词', 'No matching teams')}
-            </Text>
-          ) : (
-            <Box flexDirection="column">
-              {visibleTeams.map(team => {
-                const active = team.teamId === activeTeamId
-                const isDef = serverDefault?.teamId === team.teamId
-                return (
-                  <Button
-                    key={`am:bar-team:${team.teamId}`}
-                    plain
-                    onPress={() => actions.selectTeam(team.teamId)}
-                  >
-                    <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
-                    <Text size="footnote" weight={active ? 'semibold' : 'regular'}>
-                      {truncate(team.name, Math.max(22, maxWidth - 14))}
-                    </Text>
-                    {isDef && (
-                      <Text color="claude" size="caption">{msg(locale, ' · 默认', ' · default')}</Text>
-                    )}
-                  </Button>
-                )
-              })}
-              {hiddenTeamCount > 0 && (
-                <Text dimColor size="caption">
-                  {msg(
-                    locale,
-                    `还有 ${hiddenTeamCount} 个团队未展示，输入关键词可快速过滤`,
-                    `${hiddenTeamCount} more teams — type to narrow results`,
-                  )}
-                </Text>
-              )}
-            </Box>
-          )}
-        </Box>
-      )}
-
-      {picker === 'agent' && (
-        <Box
-          marginTop="xs"
-          borderStyle="round"
-          borderColor="promptBorder"
-          borderDimColor
-          paddingX="sm"
-          paddingY="xs"
-          flexDirection="column"
-          gap="xs"
-        >
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" flexWrap="wrap">
-            <Text dimColor size="caption" weight="medium">
-              {msg(
-                locale,
-                `${activeTeam ? `${truncate(activeTeam.name, 20)} · ` : ''}选择专家 (${filteredAgents.length})`,
-                `${activeTeam ? `${truncate(activeTeam.name, 20)} · ` : ''}Select expert (${filteredAgents.length})`,
-              )}
-            </Text>
-            <Box flexDirection="row" alignItems="center" gap="sm">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1}>
+              <Input
+                key="am:bar-search"
+                autoFocus
+                placeholder={msg(locale, '搜索团队…', 'Search teams…')}
+                value={barSearch}
+                submitLabel="↵"
+                onInput={value => void actions.setBarSearch(value)}
+                onSubmit={value => {
+                  const top = filterTeams(catalog.teams, value)[0]
+                  if (top) void actions.selectTeam(top.teamId)
+                }}
+              />
               {barSearch !== '' && (
                 <Button
                   key="am:bar-search-clear"
@@ -438,13 +312,116 @@ export function renderAbovePromptBar({
                   <Text size="caption">{msg(locale, '清空', 'Clear')}</Text>
                 </Button>
               )}
+            </Box>
+            <Button
+              key="am:bar-picker-close"
+              plain
+              dimColor
+              onPress={() => actions.closePicker()}
+            >
+              <Text size="caption">{msg(locale, '收起', 'Close')}</Text>
+            </Button>
+          </Box>
+
+          {visibleTeams.length === 0 ? (
+            <Box paddingX="xs" paddingY="xs">
+              <Text dimColor size="caption">
+                {catalog.teams.length === 0
+                  ? (ui.loading ? msg(locale, '正在加载团队…', 'Loading teams…') : msg(locale, '暂无可见团队', 'No visible teams'))
+                  : msg(locale, '没有匹配的团队', 'No matching teams')}
+              </Text>
+            </Box>
+          ) : (
+            <Box flexDirection="column" gap="xs" paddingTop="xs">
+              {visibleTeams.map(team => {
+                const active = team.teamId === activeTeamId
+                const isDef = serverDefault?.teamId === team.teamId
+                return (
+                  <Box
+                    key={`am:row-team:${team.teamId}`}
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    gap="sm"
+                    paddingX="xs"
+                  >
+                    <Button
+                      key={`am:bar-team:${team.teamId}`}
+                      plain
+                      onPress={() => actions.selectTeam(team.teamId)}
+                    >
+                      <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
+                      <Text size="footnote" weight={active ? 'semibold' : 'regular'}>
+                        {truncate(team.name, 36)}
+                      </Text>
+                    </Button>
+                    {(active || isDef) && (
+                      <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+                        {active && <Text color="success" size="caption">{msg(locale, '当前', 'current')}</Text>}
+                        {isDef && <Text color="claude" size="caption">{msg(locale, '默认', 'default')}</Text>}
+                      </Box>
+                    )}
+                  </Box>
+                )
+              })}
+              {hiddenTeamCount > 0 && (
+                <Box paddingX="xs">
+                  <Text dimColor size="caption">
+                    {msg(
+                      locale,
+                      `还有 ${hiddenTeamCount} 个团队，输入关键词可过滤`,
+                      `${hiddenTeamCount} more teams — type to filter`,
+                    )}
+                  </Text>
+                </Box>
+              )}
+            </Box>
+          )}
+        </Box>
+      )}
+
+      {picker === 'agent' && (
+        <Box
+          marginTop="sm"
+          paddingTop="xs"
+          paddingBottom="xs"
+          paddingX="xs"
+          flexDirection="column"
+          gap="xs"
+        >
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1}>
+              <Input
+                key="am:bar-search"
+                autoFocus
+                placeholder={msg(locale, '搜索专家…', 'Search experts…')}
+                value={barSearch}
+                submitLabel="↵"
+                onInput={value => void actions.setBarSearch(value)}
+                onSubmit={value => {
+                  const top = filterAgents(catalog, activeTeamId, value)[0]
+                  if (top) void actions.selectAgent(top.teamId, top.agent.agentId)
+                }}
+              />
+              {barSearch !== '' && (
+                <Button
+                  key="am:bar-search-clear"
+                  plain
+                  dimColor
+                  onPress={() => actions.setBarSearch('')}
+                >
+                  <Text size="caption">{msg(locale, '清空', 'Clear')}</Text>
+                </Button>
+              )}
+            </Box>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
               {serverDefault && !activeIsServerDefault && (
                 <Button
                   key="am:bar-use-default"
                   plain
                   onPress={() => actions.useServerDefaultNow()}
                 >
-                  <Text color="claude" size="caption" weight="medium">{msg(locale, '切回默认', 'Use default')}</Text>
+                  <Text color="claude" size="caption">{msg(locale, '切回默认', 'Default')}</Text>
                 </Button>
               )}
               {catalog.selection && (
@@ -454,7 +431,7 @@ export function renderAbovePromptBar({
                   dimColor
                   onPress={() => actions.clearSelection()}
                 >
-                  <Text size="caption">{msg(locale, '不使用专家', 'No expert')}</Text>
+                  <Text size="caption">{msg(locale, '不使用', 'None')}</Text>
                 </Button>
               )}
               <Button
@@ -463,68 +440,72 @@ export function renderAbovePromptBar({
                 dimColor
                 onPress={() => actions.closePicker()}
               >
-                <Text size="caption">{msg(locale, '收起 ✕', 'Close ✕')}</Text>
+                <Text size="caption">{msg(locale, '收起', 'Close')}</Text>
               </Button>
             </Box>
           </Box>
 
-          <Input
-            key="am:bar-search"
-            autoFocus
-            placeholder={msg(locale, '输入名称 / 简介 / ID 搜索（支持多词），回车选中首项…', 'Search by name / desc / ID, Enter to pick…')}
-            value={barSearch}
-            submitLabel={msg(locale, '选中', 'pick')}
-            onInput={value => void actions.setBarSearch(value)}
-            onSubmit={value => {
-              const top = filterAgents(catalog, activeTeamId, value)[0]
-              if (top) void actions.selectAgent(top.teamId, top.agent.agentId)
-            }}
-          />
-
           {visibleAgents.length === 0 ? (
-            <Text dimColor size="caption">
-              {ownedAgents.length === 0
-                ? (ui.loading
-                  ? msg(locale, '正在加载专家列表…', 'Loading experts…')
-                  : msg(locale, '该团队下暂无本人名下专家', 'No owned experts in this team'))
-                : msg(locale, '没有匹配的专家，请尝试其他关键词', 'No matching experts')}
-            </Text>
+            <Box paddingX="xs" paddingY="xs">
+              <Text dimColor size="caption">
+                {ownedAgents.length === 0
+                  ? (ui.loading
+                    ? msg(locale, '正在加载专家列表…', 'Loading experts…')
+                    : msg(locale, '该团队下暂无本人名下专家', 'No owned experts in this team'))
+                  : msg(locale, '没有匹配的专家', 'No matching experts')}
+              </Text>
+            </Box>
           ) : (
-            <Box flexDirection="column">
+            <Box flexDirection="column" gap="xs" paddingTop="xs">
               {visibleAgents.map(item => {
                 const { agent, teamId, teamName, crossTeam } = item
                 const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === teamId
                 const isDef = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === teamId
-                const descBudget = Math.max(16, maxWidth - 28)
-                const desc = agent.description ? truncate(agent.description, descBudget) : ''
+                const desc = agent.description ? truncate(agent.description, descMax) : ''
                 return (
-                  <Button
-                    key={`am:bar-agent:${teamId}:${agent.agentId}`}
-                    plain
-                    onPress={() => actions.selectAgent(teamId, agent.agentId)}
+                  <Box
+                    key={`am:row-agent:${teamId}:${agent.agentId}`}
+                    flexDirection="row"
+                    justifyContent="space-between"
+                    alignItems="center"
+                    gap="sm"
+                    paddingX="xs"
                   >
-                    <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
-                    {crossTeam && teamName !== '' && (
-                      <Text color="claude" size="caption">{`${truncate(teamName, 12)} / `}</Text>
+                    <Button
+                      key={`am:bar-agent:${teamId}:${agent.agentId}`}
+                      plain
+                      onPress={() => actions.selectAgent(teamId, agent.agentId)}
+                    >
+                      <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
+                      {crossTeam && teamName !== '' && (
+                        <Text color="claude" size="caption">{`${truncate(teamName, 10)} / `}</Text>
+                      )}
+                      <Text size="footnote" weight={active ? 'semibold' : 'medium'}>
+                        {truncate(agent.name, 26)}
+                      </Text>
+                      {desc !== '' && (
+                        <Text dimColor size="caption">{`  ${desc}`}</Text>
+                      )}
+                    </Button>
+                    {(active || isDef) && (
+                      <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
+                        {active && <Text color="success" size="caption">{msg(locale, '当前', 'current')}</Text>}
+                        {isDef && <Text color="claude" size="caption">{msg(locale, '默认', 'default')}</Text>}
+                      </Box>
                     )}
-                    <Text size="footnote" weight={active ? 'semibold' : 'medium'}>{agent.name}</Text>
-                    {isDef && (
-                      <Text color="claude" size="caption">{msg(locale, ' · 默认', ' · default')}</Text>
-                    )}
-                    {desc !== '' && (
-                      <Text dimColor size="caption">{`  ${desc}`}</Text>
-                    )}
-                  </Button>
+                  </Box>
                 )
               })}
               {hiddenAgentCount > 0 && (
-                <Text dimColor size="caption">
-                  {msg(
-                    locale,
-                    `共匹配 ${filteredAgents.length} 个专家（当前展示前 ${visibleAgents.length} 个），输入关键词可继续过滤`,
-                    `Showing ${visibleAgents.length} of ${filteredAgents.length} matches — type more to narrow`,
-                  )}
-                </Text>
+                <Box paddingX="xs">
+                  <Text dimColor size="caption">
+                    {msg(
+                      locale,
+                      `还有 ${hiddenAgentCount} 个专家，输入关键词可继续过滤`,
+                      `${hiddenAgentCount} more experts — type to filter`,
+                    )}
+                  </Text>
+                </Box>
               )}
             </Box>
           )}

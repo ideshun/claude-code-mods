@@ -625,6 +625,17 @@ test('useServerDefault=true switches every new session to Agent Memory server de
   expect(first.text).toContain('前端团队 / React专家')
   expect(first.text).toContain('服务端默认：前端团队 / React专家')
 
+  // Verify AbovePrompt expert trigger does NOT display default/默认, while dropdown option shows current/default.
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  const agentTrigger = await bar.find({ key: 'am:agent' })
+  expect(agentTrigger?.text).toContain('React专家')
+  expect(agentTrigger?.text).not.toMatch(/default|默认/i)
+  await bar.press({ key: 'am:agent' })
+  await h.flush()
+  expect(await bar.find({ type: 'Text', text: /^默认$/ })).toBeDefined()
+  expect(await bar.find({ type: 'Text', text: /^当前$/ })).toBeDefined()
+  await bar.unmount()
+
   // User switches to PG专家 in session 1.
   await $.command.run(expertCmd('use PG专家'))
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
