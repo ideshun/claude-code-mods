@@ -153,6 +153,7 @@ export type AgentMemoryUiState = {
   barScrollOffset: number
   currentModel: string
   currentBaseUrl: string
+  allowedModels: string[]
   endpointMatched: boolean
   endpointReason: string
   loading: boolean

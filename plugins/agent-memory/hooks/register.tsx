@@ -32,6 +32,7 @@ import {
   isConfigured,
   kernelBaseOf,
   normalizeConfig,
+  normalizeModelId,
   resolveLocale,
 } from './config'
 import type { AgentMemoryConfig } from './config'
@@ -46,6 +47,7 @@ import {
   initialTogglesState,
   initialUiState,
   loadPersistedState,
+  saveAllowedModels,
   saveRuntimeToggles,
   saveSessionSelection,
 } from './state'
@@ -61,12 +63,12 @@ import {
 } from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v5' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v5' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v5' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v5' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v5' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v5' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v6' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v6' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v6' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v6' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v6' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v6' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
@@ -104,6 +106,7 @@ type Runtime = {
   currentModel: string
   currentBaseUrl: string
   modelLabels: Record<string, string>
+  allowedModels: string[]
   endpointMatched: boolean
   endpointReason: string
   lastUserText: string
@@ -193,7 +196,7 @@ async function refreshEndpointContext(
   rt.currentModel = model
 
   const modelLabel = lookupModelLabel(labels, model)
-  const verdict = evaluateEndpointMatch(rt.config, rt.toggles, baseUrl, model, modelLabel)
+  const verdict = evaluateEndpointMatch(rt.config, rt.toggles, baseUrl, model, modelLabel, rt.allowedModels)
   const wasActive = rt.endpointMatched
   rt.endpointMatched = verdict.matched
   rt.endpointReason = verdict.detail
@@ -210,6 +213,7 @@ async function refreshEndpointContext(
     ...prev,
     currentModel: model,
     currentBaseUrl: baseUrl,
+    allowedModels: rt.allowedModels,
     endpointMatched: verdict.matched,
     endpointReason: verdict.detail,
     proxyWarning,
@@ -674,6 +678,21 @@ async function toggleFlagAction($: EngineInterface, rt: Runtime, key: keyof Agen
   }
 }
 
+async function toggleAllowCurrentModelAction($: EngineInterface, rt: Runtime, mode: 'toggle' | 'allow' | 'unallow' = 'toggle') {
+  const live = rt.currentModel || (await safeGetSessionModel($))
+  const norm = normalizeModelId(live)
+  if (norm === '') return ''
+  const exists = rt.allowedModels.some(item => normalizeModelId(item) === norm)
+  const shouldAdd = mode === 'allow' ? true : mode === 'unallow' ? false : !exists
+  const nextModels = shouldAdd
+    ? [...new Set([...rt.allowedModels, norm])]
+    : rt.allowedModels.filter(item => normalizeModelId(item) !== norm)
+  rt.allowedModels = nextModels
+  await saveAllowedModels($, nextModels)
+  await refreshEndpointContext($, rt, { explicitModel: live, syncIfActivated: true })
+  return norm
+}
+
 async function toggleMemoryExpandAction($: EngineInterface, itemKey: string) {
   await update($, memoryAtom, prev => {
     const exists = prev.expandedIds.includes(itemKey)
@@ -786,6 +805,7 @@ export const register: Register = (on, options) => {
     currentModel: '',
     currentBaseUrl: '',
     modelLabels: {},
+    allowedModels: [],
     endpointMatched: true,
     endpointReason: '',
     lastUserText: '',
@@ -832,6 +852,7 @@ export const register: Register = (on, options) => {
     rt.currentModel = currentModel
     rt.currentBaseUrl = baseUrl
     rt.modelLabels = modelLabels
+    rt.allowedModels = persisted.allowedModels
     const flags = effectiveFlags(rt.config, persisted.toggles)
 
     const verdict = evaluateEndpointMatch(
@@ -840,6 +861,7 @@ export const register: Register = (on, options) => {
       baseUrl,
       currentModel,
       lookupModelLabel(modelLabels, currentModel),
+      persisted.allowedModels,
     )
     rt.endpointMatched = verdict.matched
     rt.endpointReason = verdict.detail
@@ -868,6 +890,7 @@ export const register: Register = (on, options) => {
       proxyWarning,
       currentModel,
       currentBaseUrl: baseUrl,
+      allowedModels: persisted.allowedModels,
       endpointMatched: verdict.matched,
       endpointReason: verdict.detail,
       activeTeamId: rt.activeTeamId,
@@ -1131,6 +1154,18 @@ export const register: Register = (on, options) => {
       return { text: msg(locale, '已清除当前会话的专家选择。', 'Cleared expert selection for this session.') }
     }
 
+    if (cmd === 'allow' || cmd === 'unallow') {
+      const target = await toggleAllowCurrentModelAction($, rt, cmd)
+      if (!target) {
+        return { text: msg(locale, '当前会话未能读取到模型 ID。', 'Could not detect the current model ID.') }
+      }
+      return {
+        text: cmd === 'allow'
+          ? msg(locale, `已将当前模型加入白名单：${target}`, `Added current model to whitelist: ${target}`)
+          : msg(locale, `已将当前模型移出白名单：${target}`, `Removed current model from whitelist: ${target}`),
+      }
+    }
+
     if (cmd === 'status' || cmd === 'health') {
       await refreshEndpointContext($, rt, { reloadLabels: true, syncIfActivated: false })
       await syncCatalog($, rt, false)
@@ -1255,10 +1290,16 @@ export const register: Register = (on, options) => {
     if (!flags.showSelectorBar) return next(e)
 
     const liveModel = await safeGetSessionModel($)
-    if (liveModel !== '' && liveModel !== rt.currentModel) {
-      await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
-    }
-    if (rt.configured && flags.matchModelEndpoint && !rt.endpointMatched) {
+    const effectiveModel = liveModel || ui.currentModel
+    const verdict = evaluateEndpointMatch(
+      rt.config,
+      toggles,
+      ui.currentBaseUrl,
+      effectiveModel,
+      lookupModelLabel(rt.modelLabels, effectiveModel),
+      ui.allowedModels,
+    )
+    if (rt.configured && flags.matchModelEndpoint && !verdict.matched) {
       return next(e)
     }
 
@@ -1362,6 +1403,7 @@ export const register: Register = (on, options) => {
         },
         toggleMemoryExpand: itemKey => toggleMemoryExpandAction($, itemKey),
         toggleFlag: key => toggleFlagAction($, rt, key),
+        toggleAllowCurrentModel: () => toggleAllowCurrentModelAction($, rt, 'toggle').then(() => undefined),
         closePane: () => $.ui.close({ id: PANE_ID }),
       },
     })

@@ -15,6 +15,7 @@ const STORE_SELECTIONS = 'selections-v1'
 const STORE_LAST_SELECTION = 'last-selection-v1'
 const STORE_CLEARED_SESSIONS = 'cleared-sessions-v1'
 const STORE_TOGGLES = 'toggles-v1'
+const STORE_ALLOWED_MODELS = 'allowed-models-v1'
 
 export const initialUiState: AgentMemoryUiState = {
   activeTeamId: '',
@@ -25,6 +26,7 @@ export const initialUiState: AgentMemoryUiState = {
   barScrollOffset: 0,
   currentModel: '',
   currentBaseUrl: '',
+  allowedModels: [],
   endpointMatched: true,
   endpointReason: '',
   loading: false,
@@ -104,25 +106,34 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   return out
 }
 
+async function readAllowedModels($: StoreHost): Promise<string[]> {
+  const raw = await $.store.get(STORE_ALLOWED_MODELS)
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+}
+
 export type PersistedSnapshot = {
   sessionSelection: AgentMemorySelection | null
   lastSelection: AgentMemorySelection | null
   isCleared: boolean
   toggles: AgentMemoryRuntimeToggles
+  allowedModels: string[]
 }
 
 export async function loadPersistedState($: StoreHost, sessionId: string): Promise<PersistedSnapshot> {
-  const [map, rawLast, cleared, toggles] = await Promise.all([
+  const [map, rawLast, cleared, toggles, allowedModels] = await Promise.all([
     readSelectionsMap($),
     $.store.get(STORE_LAST_SELECTION),
     readClearedList($),
     readToggles($),
+    readAllowedModels($),
   ])
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
     lastSelection: isSelection(rawLast) ? rawLast : null,
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,
+    allowedModels,
   }
 }
 
@@ -165,4 +176,8 @@ export async function clearSessionSelection($: StoreHost, sessionId: string): Pr
 
 export async function saveRuntimeToggles($: StoreHost, toggles: AgentMemoryRuntimeToggles): Promise<void> {
   await $.store.set(STORE_TOGGLES, toggles)
+}
+
+export async function saveAllowedModels($: StoreHost, models: readonly string[]): Promise<void> {
+  await $.store.set(STORE_ALLOWED_MODELS, [...new Set(models.filter(item => item.trim() !== ''))])
 }

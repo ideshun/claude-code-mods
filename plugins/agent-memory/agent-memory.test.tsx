@@ -690,7 +690,7 @@ test('useServerDefault=false prefers local last selection and falls back to serv
 })
 
 test('dual-strategy endpoint match: direct baseUrl domain match and real-time refresh on model switch', {
-  options: { ...BASE_OPTIONS, hubUrl: 'https://memory.corp.example.com:8125' },
+  options: { ...BASE_OPTIONS, hubUrl: 'https://memory.corp.example.com:8125', matchModelEndpoint: true },
 }, async ($, on) => {
   // 1) Direct baseUrl same-domain match works even with an ordinary model name.
   const hDomain = setupHarness(on, {
@@ -705,7 +705,7 @@ test('dual-strategy endpoint match: direct baseUrl domain match and real-time re
 })
 
 test('behind local gateway (magpie), hides card & pauses recall on non-matching model and refreshes on PostModelSwitch', {
-  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', modelMatchPatterns: 'memory-' },
+  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', matchModelEndpoint: true, modelMatchPatterns: 'memory-' },
 }, async ($, on) => {
   let activeModel = 'deepseek/deepseek-flash[1m]'
   const h = setupHarness(on, {
@@ -783,6 +783,52 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
   const barAlwaysOn = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   expect(await barAlwaysOn.find({ key: 'am:team' })).toBeDefined()
   await barAlwaysOn.unmount()
+})
+
+test('supports 1-click allowlist (/expert allow) for opaque magpie model aliases like mythos-magpie-1529170053[1m]', {
+  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', matchModelEndpoint: true, modelMatchPatterns: 'memory-' },
+}, async ($, on) => {
+  let activeModel = 'mythos-magpie-1529170053[1m]'
+  const h = setupHarness(on, {
+    model: () => activeModel,
+    env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18787/bili/http://127.0.0.1:3425' },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // Before allowlisting: hidden on opaque magpie alias.
+  const barBefore = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barBefore.find({ key: 'am:team' })).toBeUndefined()
+  await barBefore.unmount()
+
+  // Allowlist current opaque model -> card immediately shows!
+  const allowRes = await $.command.run(expertCmd('allow'))
+  expect(allowRes.text).toContain('mythos-magpie-1529170053')
+  await h.flush()
+  const barAllowed = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barAllowed.find({ key: 'am:team' })).toBeDefined()
+  await barAllowed.unmount()
+
+  // Switch to another opaque magpie model -> card hides immediately!
+  activeModel = 'mythos-magpie-7504665738[1m]'
+  await $.classic.PostModelSwitch({
+    session_id: 'sess-1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/',
+    from_model: 'mythos-magpie-1529170053[1m]',
+    to_model: activeModel,
+    requested_model: activeModel,
+    source: 'picker',
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'default',
+  })
+  await h.flush()
+  const barOther = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barOther.find({ key: 'am:team' })).toBeUndefined()
+  await barOther.unmount()
 })
 
 test('AbovePrompt keeps Team/Expert labels in wide mode, pins header & search, and scrolls only the 5-item agent list', {

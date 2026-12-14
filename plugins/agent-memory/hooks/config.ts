@@ -98,7 +98,7 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
     showSelectorBar: options.showSelectorBar !== false,
-    matchModelEndpoint: options.matchModelEndpoint !== false,
+    matchModelEndpoint: options.matchModelEndpoint === true,
     modelMatchPatterns: parseModelPatterns(options.modelMatchPatterns, 'memory-'),
     language,
     // Keep strictly under Claude Code's 10,000 ms hook budget.
@@ -189,12 +189,15 @@ export const hostsMatch = (hostA: string, hostB: string): boolean => {
   return domA !== '' && domA === domB && domA.includes('.')
 }
 
+export const normalizeModelId = (modelId: string) => modelId.trim().toLowerCase().replace(/\[[^\]]+\]$/, '')
+
 export const evaluateEndpointMatch = (
   config: AgentMemoryConfig,
   toggles: AgentMemoryRuntimeToggles,
   baseUrl: string,
   modelId: string,
   modelLabel = '',
+  allowedModels: readonly string[] = [],
 ): EndpointMatchResult => {
   const flags = effectiveFlags(config, toggles)
   if (!flags.matchModelEndpoint) {
@@ -213,7 +216,13 @@ export const evaluateEndpointMatch = (
     }
   }
 
-  // Strategy 2: Gateway / proxy-router model pattern match (e.g. magpie -> memory-deepseek/*).
+  // Strategy 2a: Explicitly allowed model IDs (e.g. magpie opaque aliases added via /expert allow or Pane).
+  const normModel = normalizeModelId(modelId)
+  if (normModel !== '' && allowedModels.some(item => normalizeModelId(item) === normModel)) {
+    return { matched: true, via: 'model', detail: `allowed:${normModel}` }
+  }
+
+  // Strategy 2b: Gateway / proxy-router model pattern match (e.g. memory-deepseek/*).
   const target = `${modelId} ${modelLabel}`.toLowerCase().trim()
   if (target !== '' && config.modelMatchPatterns.length > 0) {
     for (const rawPattern of config.modelMatchPatterns) {

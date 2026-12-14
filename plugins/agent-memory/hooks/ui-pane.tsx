@@ -31,6 +31,7 @@ export type PaneActions = {
   setMemoryQuery: (query: string) => Promise<void>
   toggleMemoryExpand: (itemKey: string) => Promise<void>
   toggleFlag: (key: keyof AgentMemoryRuntimeToggles) => Promise<void>
+  toggleAllowCurrentModel: () => Promise<void>
   closePane: () => Promise<void>
 }
 
@@ -260,16 +261,26 @@ export function renderAgentMemoryPane({
             <Text color="warning" size="caption" wrap="wrap">
               {msg(
                 locale,
-                `当前模型或端点未匹配 Hub（${ui.endpointReason}），输入框上方卡片与记忆注入已自动暂停。切回匹配模型或关闭「按端点/模型匹配」开关后立即恢复。`,
-                `Current model/endpoint does not match Hub (${ui.endpointReason}). Selector card and memory injection are paused until you switch to a matching model or disable endpoint matching.`,
+                `当前模型或端点未匹配 Hub（${ui.endpointReason}），输入框上方卡片与记忆注入已自动暂停。可将当前模型加入白名单，或关闭端点匹配开关。`,
+                `Current model/endpoint does not match Hub (${ui.endpointReason}). Card and recall are paused until you allow this model or disable endpoint matching.`,
               )}
             </Text>
-            <Button
-              key="am:disable-endpoint-match"
-              variant="secondary"
-              label={msg(locale, '关闭端点匹配（对所有模型启用）', 'Disable endpoint match (enable for all models)')}
-              onPress={() => actions.toggleFlag('matchModelEndpoint')}
-            />
+            <Box flexDirection="row" gap={1} flexWrap="wrap">
+              {ui.currentModel !== '' && (
+                <Button
+                  key="am:allow-current-model"
+                  variant="primary"
+                  label={msg(locale, `信任当前模型 (${truncate(ui.currentModel, 24)})`, `Allow current model (${truncate(ui.currentModel, 24)})`)}
+                  onPress={() => actions.toggleAllowCurrentModel()}
+                />
+              )}
+              <Button
+                key="am:disable-endpoint-match"
+                variant="secondary"
+                label={msg(locale, '关闭端点匹配', 'Disable endpoint match')}
+                onPress={() => actions.toggleFlag('matchModelEndpoint')}
+              />
+            </Box>
           </Box>
         )}
         {!configured ? (
@@ -624,6 +635,23 @@ export function renderAgentMemoryPane({
             ? msg(locale, `端点匹配：已启用（${ui.endpointReason || 'ok'}）`, `Endpoint match: active (${ui.endpointReason || 'ok'})`)
             : msg(locale, `端点匹配：未匹配，卡片与注入已暂停（${ui.endpointReason}）`, `Endpoint match: paused (${ui.endpointReason})`)}
         </Text>
+        {ui.allowedModels.length > 0 && (
+          <Text dimColor size="caption" wrap="wrap">
+            {msg(locale, `已信任模型白名单：${ui.allowedModels.join(', ')}`, `Allowed models: ${ui.allowedModels.join(', ')}`)}
+          </Text>
+        )}
+        {ui.currentModel !== '' && (
+          <Button
+            key="am:diag-allow-model"
+            plain
+            label={
+              ui.allowedModels.some(m => m === ui.currentModel.trim().toLowerCase().replace(/\[[^\]]+\]$/, ''))
+                ? msg(locale, `移出当前模型白名单 (${truncate(ui.currentModel, 26)})`, `Remove current model from whitelist (${truncate(ui.currentModel, 26)})`)
+                : msg(locale, `将当前模型加入白名单 (${truncate(ui.currentModel, 26)})`, `Add current model to whitelist (${truncate(ui.currentModel, 26)})`)
+            }
+            onPress={() => actions.toggleAllowCurrentModel()}
+          />
+        )}
         {serverDefault && (
           <Text dimColor size="caption">
             {msg(
