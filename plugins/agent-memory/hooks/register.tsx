@@ -388,9 +388,8 @@ async function warmExpertProfile(
   const flags = effectiveFlags(rt.config, rt.toggles)
   if (!flags.injectMemory) return
   try {
-    const profile = await getAgentProfile($, rt.api, selection)
+    await getAgentProfile($, rt.api, selection)
     if (gen !== rt.generation || rt.ended || rt.selection?.agentId !== selection.agentId) return
-    await recordProfileActivity($, rt, selection, profile, 'system')
   } catch {
     // Non-fatal background warm-up.
   }
@@ -1133,6 +1132,14 @@ export const register: Register = (on, options) => {
     return result
   }).catch((_, e, next) => next(e))
 
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    // After compaction, re-inject expert identity & L3/L2/skills on the next turn.
+    rt.lastContextProfileKey = ''
+    rt.lastInjectionKey = ''
+    return result
+  }).catch((_, e, next) => next(e))
+
   // ── System prompt injection: expert identity (<session_context>), L3 core persona, L2 scene index & skills ──
 
   on('prompt.compose', async ($, e, next) => {
@@ -1151,6 +1158,11 @@ export const register: Register = (on, options) => {
 
     const selection = isAnalysis ? rt.selection : await ensureSelection($, rt)
     if (!selection) return base
+
+    const sessionId = await getSessionId($, rt)
+    const profileKey = `${sessionId}:${selection.agentId}`
+    // Avoid duplicating the profile if prompt.submit already delivered it in context for this exact (session, expert).
+    if (!isAnalysis && rt.lastContextProfileKey === profileKey) return base
 
     const profile = isAnalysis
       ? peekCachedAgentProfile(rt.api, selection)
@@ -1176,7 +1188,7 @@ export const register: Register = (on, options) => {
     }
   }).catch((_, e, next) => next(e))
 
-  // ── Per-turn dynamic L1/L0 recall & profile warm-up ──────────────────────
+  // ── Per-turn dynamic L1/L0 recall & Turn-1 expert profile injection ──────
 
   on('prompt.submit', async ($, e, next) => {
     if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(e.origin.kind)) {
@@ -1214,7 +1226,7 @@ export const register: Register = (on, options) => {
     rt.firstTurnConfirmed = true
     rt.lastUserText = query
     rt.turnTools = []
-    const turnNumber = ++rt.submittedTurns
+    rt.submittedTurns++
 
     if (!flags.injectMemory) return next(e)
 
@@ -1225,7 +1237,6 @@ export const register: Register = (on, options) => {
     const dedupeKey = `${sessionId}:${selection.agentId}:${query}`
     if (rt.lastInjectionKey === dedupeKey) return next(e)
 
-    // Warm the expert profile cache in parallel with per-turn L1/L0 dynamic recall so prompt.compose hits cache in 0ms.
     const [profileRes, recall] = await Promise.all([
       getAgentProfile($, rt.api, selection).catch(() => null),
       buildDynamicRecallContext($, rt.api, selection, query, rt.config.layers),
@@ -1246,9 +1257,10 @@ export const register: Register = (on, options) => {
     }))
 
     const contextBlocks: string[] = []
-    // Fallback: if a runtime never invokes prompt.compose (detected on turn 2+), attach the expert profile once in context.
+    // Inject expert identity (<session_context>), L3 core memory, L2 scene index & skills immediately on Turn 1
+    // (and after any expert switch or compaction) unless prompt.compose is actively handling system injection.
     const profileKey = `${sessionId}:${selection.agentId}`
-    if (profileRes && !rt.composeObserved && turnNumber >= 2 && rt.lastContextProfileKey !== profileKey) {
+    if (profileRes && !rt.composeObserved && rt.lastContextProfileKey !== profileKey) {
       const profileText = formatExpertProfileSection(selection, profileRes, {
         includeSkillIndex: rt.config.skillIndex,
         enableTools: rt.config.enableTools,

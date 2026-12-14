@@ -708,11 +708,10 @@ test('prompt.submit fails open when Hub recall errors out', { options: BASE_OPTI
 
   const submitted = await $.prompt.submit(userPrompt('正常提问不应被记忆服务故障阻塞'))
   expect(submitted.text).toBe('正常提问不应被记忆服务故障阻塞')
-  // System prompt profile & skill index still inject even if chat-memory/search failed.
-  const composed = await $.prompt.compose(composeEvent())
-  const profileSection = composed.sections.find(section => section.id === 'agent-memory:profile')
-  expect(profileSection?.text).toContain('<session_context>')
-  expect(profileSection?.text).toContain('<agent-memory-skills')
+  // Expert identity & skill index still inject on Turn 1 even if chat-memory/search failed.
+  const ctx = h.getLastContext()?.join('\n') ?? ''
+  expect(ctx).toContain('<session_context>')
+  expect(ctx).toContain('<agent-memory-skills')
 })
 
 test('normalizes browser hash URLs pasted into hubUrl', {
@@ -1089,20 +1088,34 @@ test('am_memory_search reads specific L2 scene file by path via /chat-memory/lay
   expect(layerCall).toBeDefined()
 })
 
-test('falls back to injecting expert profile in prompt.submit context on turn 2 if prompt.compose never fires', { options: BASE_OPTIONS }, async ($, on) => {
+test('injects expert profile immediately on Turn 1 in prompt.submit context when prompt.compose has not fired, without duplicating on Turn 2 or compose', { options: BASE_OPTIONS }, async ($, on) => {
   const h = setupHarness(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
 
-  // Turn 1 without prompt.compose firing: injects L1 recall only.
-  await $.prompt.submit(userPrompt('你好'))
-  expect(h.getLastContext()?.join('\n') ?? '').not.toContain('<session_context>')
+  // Turn 1: prompt.submit immediately delivers <session_context> + L3 + L2 + skills + L1 recall!
+  await $.prompt.submit(userPrompt('hi 你是谁？能做什么？'))
+  const ctx1 = h.getLastContext()?.join('\n') ?? ''
+  expect(ctx1).toContain('<session_context>')
+  expect(ctx1).toContain('name: MySQL专家')
+  expect(ctx1).toContain('<l3_core_memory>')
+  expect(ctx1).toContain('<l2_scene_index>')
+  expect(ctx1).toContain('<agent-memory-skills')
 
-  // Turn 2 still without prompt.compose firing: attaches <session_context> once as a safety fallback.
-  await $.prompt.submit(userPrompt('你是谁'))
+  // If prompt.compose fires immediately after Turn 1 for the same expert, it skips duplicating the profile.
+  const composedSame = await $.prompt.compose(composeEvent())
+  expect(composedSame.sections.find(section => section.id === 'agent-memory:profile')).toBeUndefined()
+
+  // Turn 2 with the same expert: does not re-inject profile in context (preserves prompt cache), only L1 recall.
+  await $.prompt.submit(userPrompt('再查一次慢查询'))
   const ctx2 = h.getLastContext()?.join('\n') ?? ''
-  expect(ctx2).toContain('<session_context>')
-  expect(ctx2).toContain('name: MySQL专家')
+  expect(ctx2).not.toContain('<session_context>')
+  expect(ctx2).toContain('<agent-memory expert="MySQL专家"')
+
+  // Mid-session switch to React专家: immediately delivers React专家 profile!
+  await $.command.run(expertCmd('use React专家'))
+  const composedSwitched = await $.prompt.compose(composeEvent())
+  expect(composedSwitched.sections.find(section => section.id === 'agent-memory:profile')?.text).toContain('name: React专家')
 })
 
 test('writeMemory defaults to true, skips <=4 char greetings, and writes back normal short prompts', { options: BASE_OPTIONS }, async ($, on) => {
