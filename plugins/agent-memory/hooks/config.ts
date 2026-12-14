@@ -56,7 +56,7 @@ const clampInt = (value: unknown, fallback: number, min: number, max: number) =>
   return Math.max(min, Math.min(max, Math.round(raw)))
 }
 
-export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3', 'L2']): AgentMemoryLayer[] => {
+export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3', 'L2', 'L1']): AgentMemoryLayer[] => {
   const allowed = new Set<string>(ALL_LAYERS)
   const picked = String(value ?? '')
     .split(/[,\s]+/)

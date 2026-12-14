@@ -1,7 +1,7 @@
 {
   "name": "agent-memory",
-  "version": "0.2.1",
-  "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
+  "version": "0.3.0",
+  "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, full expert system-prompt/L3/L2 injection, per-turn L1 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {
     "name": "ideshun"
@@ -81,8 +81,8 @@
     "layers": {
       "type": "string",
       "title": "Pre-injected layers",
-      "description": "Comma-separated memory layers recalled each turn (default L3,L2; use am_memory_search for L1/L0 on demand).",
-      "default": "L3,L2"
+      "description": "Comma-separated memory layers enabled for injection (default L3,L2,L1: L3 core persona & L2 scene index in system prompt, L1 dynamic recall per turn).",
+      "default": "L3,L2,L1"
     },
     "topK": {
       "type": "string",

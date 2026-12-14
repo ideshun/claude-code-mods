@@ -78,6 +78,16 @@ function layerCountValue(counts: AgentMemoryLayerCounts | null, layer: AgentMemo
 
 function formatActivityLine(activity: AgentMemoryActivity, locale: 'zh' | 'en') {
   const parts: string[] = []
+  if (activity.profile) {
+    const p = activity.profile
+    parts.push(
+      msg(
+        locale,
+        `人设注入(${p.via}): 提示词 ${p.promptChars}字 · L3 ${p.l3Chars}字 · L2 ${p.l2Count}篇 · 技能 ${p.skillsCount}个`,
+        `Profile(${p.via}): prompt ${p.promptChars}c · L3 ${p.l3Chars}c · L2 ${p.l2Count} · skills ${p.skillsCount}`,
+      ),
+    )
+  }
   if (activity.recall) {
     const r = activity.recall
     parts.push(
@@ -565,8 +575,9 @@ export function renderAgentMemoryPane({
                   const isExpanded = expandedSet.has(itemKey)
                   const limit = isExpanded ? MEMORY_EXPANDED_CHARS : MEMORY_PREVIEW_CHARS
                   const rendered = clipMarkdown(item.body, limit)
-                  const canExpand = !isExpanded && rendered.truncated
-                  const canCollapse = isExpanded && sanitizeMarkdown(item.body).length > MEMORY_PREVIEW_CHARS
+                  const isLazyL2 = memory.layer === 'L2' && item.body.trim() === '' && item.id.trim() !== ''
+                  const canExpand = !isExpanded && (rendered.truncated || isLazyL2)
+                  const canCollapse = isExpanded && (sanitizeMarkdown(item.body).length > MEMORY_PREVIEW_CHARS || memory.layer === 'L2')
                   return (
                     <Box
                       key={`am:mem-row:${index}`}
@@ -584,7 +595,7 @@ export function renderAgentMemoryPane({
                             key={`am:mem-exp:${index}`}
                             plain
                             dimColor
-                            label={canExpand ? msg(locale, '展开全文', 'Expand') : msg(locale, '收起', 'Collapse')}
+                            label={canExpand ? (isLazyL2 ? msg(locale, '读取正文', 'Load body') : msg(locale, '展开全文', 'Expand')) : msg(locale, '收起', 'Collapse')}
                             onPress={() => actions.toggleMemoryExpand(itemKey)}
                           />
                         )}
@@ -592,7 +603,13 @@ export function renderAgentMemoryPane({
                       {rendered.content !== '' ? (
                         <Markdown text={rendered.content} />
                       ) : (
-                        <Text dimColor size="caption">{msg(locale, '(空内容)', '(empty)')}</Text>
+                        <Text dimColor size="caption">
+                          {isLazyL2
+                            ? (isExpanded
+                              ? msg(locale, '正在加载 L2 场景正文…', 'Loading L2 scene…')
+                              : msg(locale, '点击右上角「读取正文」加载此 L2 场景 Markdown', 'Click "Load body" to read this L2 scene'))
+                            : msg(locale, '(空内容)', '(empty)')}
+                        </Text>
                       )}
                     </Box>
                   )

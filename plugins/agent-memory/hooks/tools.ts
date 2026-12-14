@@ -68,15 +68,15 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.memorySearch,
     description:
-      '按需检索当前专家在 Agent Memory 中的分层记忆。默认查 L1（原子记忆）与 L0（原始对话）；需要稳定结论也可传 L2/L3。每轮预注入默认只带 L3,L2，本工具用于补充细节。',
+      '按需检索或读取当前专家在 Agent Memory 中的分层记忆：查 L1（原子记忆）与 L0（原始对话）传 query；读 <l2_scene_index> 中的某个 L2 场景全文时直接传 path（与 layers="L2"）；也可传 layers="L3" 读取核心画像。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '检索问题或关键词。' },
+        query: { type: 'string', description: '检索问题或关键词（读取具体 L2 path 或 L3 核心画像时可省略）。' },
+        path: { type: 'string', description: '可选：L2 场景文件路径（来自 <l2_scene_index>），传入时直接读取该场景完整正文。' },
         layers: { type: 'string', description: '逗号分隔的记忆层，默认 L1,L0；可选 L3,L2,L1,L0。' },
         limit: { type: 'number', description: '每层返回条数，1-10，默认 5。' },
       },
-      required: ['query'],
       additionalProperties: false,
     },
     isDeferred: false,
@@ -242,18 +242,26 @@ export async function executeAssetTool(
 
   if (toolName === FULL_TOOL_NAMES.memorySearch) {
     const query = String(rawInput.query ?? '').trim()
-    if (query === '') throw new Error('query 不能为空')
+    const path = String(rawInput.path ?? '').trim()
     if (scope.agentId === '') throw new Error('当前会话尚未选择专家：请先在输入框上方或 /expert 中选择专家')
-    const layers = parseLayers(rawInput.layers, ['L1', 'L0'])
+    const defaultLayers: ('L0' | 'L1' | 'L2' | 'L3')[] = path !== '' ? ['L2'] : ['L1', 'L0']
+    const layers = parseLayers(rawInput.layers, defaultLayers)
+    if (query === '' && path === '' && !layers.includes('L3') && !layers.includes('L2')) {
+      throw new Error('query 不能为空（除非传 path 读 L2 场景或指定 layers="L3"/"L2"）')
+    }
     const rawLimit = Number(rawInput.limit)
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.round(rawLimit))) : 5
-    const hits = (await recallMemories($, api, scope, query, { layers, limit })).slice(0, limit)
+    const hits = (await recallMemories($, api, scope, query, { layers, limit, ...(path !== '' ? { path } : {}) })).slice(0, limit)
     if (hits.length === 0) {
-      return `在「${scope.teamName} / ${scope.agentName}」的 ${layers.join('/')} 层没有命中相关记忆。`
+      return path !== ''
+        ? `在「${scope.teamName} / ${scope.agentName}」中未找到 L2 场景文件「${path}」。`
+        : `在「${scope.teamName} / ${scope.agentName}」的 ${layers.join('/')} 层没有命中相关记忆。`
     }
-    return hits
-      .map((hit, index) => `${index + 1}. (${hit.layer}) ${hit.body}${hit.id ? `\n   id=${hit.id}` : ''}`)
-      .join('\n')
+    return clip(
+      hits
+        .map((hit, index) => `${index + 1}. (${hit.layer}${hit.title && hit.layer === 'L2' ? ` ${hit.title}` : ''}) ${hit.body}${hit.id ? `\n   id=${hit.id}` : ''}`)
+        .join('\n\n'),
+    )
   }
 
   if (toolName === FULL_TOOL_NAMES.memoryUpdate) {

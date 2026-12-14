@@ -20,13 +20,16 @@ import {
   findOwnedAgent,
   findOwnedAgentByProject,
   getAgentBindings,
+  getAgentProfile,
   getIdentity,
   getUserSessionDefault,
   importMemories,
   listAgents,
   listTeams,
+  peekCachedAgentProfile,
+  readL2Scene,
 } from './api'
-import type { AgentMemoryApiContext, ConversationEntry } from './api'
+import type { AgentMemoryApiContext, AgentProfileBundle, ConversationEntry } from './api'
 import {
   effectiveFlags,
   evaluateActivation,
@@ -38,7 +41,12 @@ import {
 } from './config'
 import type { AgentMemoryConfig } from './config'
 import { msg } from './i18n'
-import { buildRecallContext, cleanWriteBackText } from './prompt'
+import {
+  buildDynamicRecallContext,
+  cleanWriteBackText,
+  formatExpertProfileSection,
+  trimSkillIndex,
+} from './prompt'
 import {
   clearSessionSelection,
   initialActivityState,
@@ -111,6 +119,10 @@ type Runtime = {
   endpointReason: string
   lastUserText: string
   lastInjectionKey: string
+  composeObserved: boolean
+  submittedTurns: number
+  lastProfileActivityKey: string
+  lastContextProfileKey: string
   turnTools: ConversationEntry[]
   learnQueue: Promise<void>
   syncInFlight: Promise<void> | null
@@ -316,6 +328,8 @@ async function applySelection(
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
+  rt.lastProfileActivityKey = ''
+  rt.lastContextProfileKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: stamped, bindings: null }))
   await update($, uiAtom, prev => ({
     ...prev,
@@ -326,7 +340,60 @@ async function applySelection(
   }))
   await update($, memoryAtom, () => initialMemoryState)
   void refreshBindings($, rt, stamped, gen)
+  void warmExpertProfile($, rt, stamped, gen)
   return stamped
+}
+
+async function recordProfileActivity(
+  $: EngineInterface,
+  rt: Runtime,
+  selection: AgentMemorySelection,
+  profile: AgentProfileBundle,
+  via: 'system' | 'context',
+) {
+  const skillsCount = profile.skillListing ? trimSkillIndex(profile.skillListing).ids.length : 0
+  const key = `${selection.teamId}:${selection.agentId}:${via}:${profile.detail.prompt.length}:${profile.l3Content.length}:${profile.l2Scenes.length}:${skillsCount}`
+  if (rt.lastProfileActivityKey === key) return
+  rt.lastProfileActivityKey = key
+  try {
+    const now = await $.clock.now()
+    await update($, activityAtom, prev => ({
+      ...prev,
+      profile: {
+        at: now,
+        agentId: selection.agentId,
+        agentName: profile.detail.name || selection.agentName,
+        hasPrompt: profile.detail.prompt.trim() !== '',
+        promptChars: profile.detail.prompt.trim().length,
+        l3Chars: profile.l3Content.length,
+        l2Count: profile.l2Scenes.length,
+        skillsCount,
+        via,
+        ms: profile.ms,
+        ...(profile.error ? { error: profile.error } : {}),
+      },
+    }))
+  } catch {
+    // Environment unloaded.
+  }
+}
+
+async function warmExpertProfile(
+  $: EngineInterface,
+  rt: Runtime,
+  selection: AgentMemorySelection | null,
+  gen: number,
+) {
+  if (!selection || !rt.configured || !isEndpointActive(rt)) return
+  const flags = effectiveFlags(rt.config, rt.toggles)
+  if (!flags.injectMemory) return
+  try {
+    const profile = await getAgentProfile($, rt.api, selection)
+    if (gen !== rt.generation || rt.ended || rt.selection?.agentId !== selection.agentId) return
+    await recordProfileActivity($, rt, selection, profile, 'system')
+  } catch {
+    // Non-fatal background warm-up.
+  }
 }
 
 async function resolveLocalCandidate(
@@ -463,6 +530,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
         error: '',
       }))
       void refreshBindings($, rt, selection, gen)
+      void warmExpertProfile($, rt, selection, gen)
     } catch (error) {
       if (gen !== rt.generation || rt.ended) return
       try {
@@ -662,6 +730,8 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
+  rt.lastProfileActivityKey = ''
+  rt.lastContextProfileKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, bindings: null }))
   await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
   await update($, memoryAtom, () => initialMemoryState)
@@ -711,16 +781,40 @@ async function toggleIgnoreCurrentModelAction($: EngineInterface, rt: Runtime, m
   return norm
 }
 
-async function toggleMemoryExpandAction($: EngineInterface, itemKey: string) {
-  await update($, memoryAtom, prev => {
-    const exists = prev.expandedIds.includes(itemKey)
-    return {
-      ...prev,
-      expandedIds: exists
-        ? prev.expandedIds.filter(id => id !== itemKey)
-        : [...prev.expandedIds, itemKey],
+async function toggleMemoryExpandAction($: EngineInterface, rt: Runtime, itemKey: string) {
+  const prev = await read($, memoryAtom)
+  const exists = prev.expandedIds.includes(itemKey)
+  await update($, memoryAtom, state => ({
+    ...state,
+    expandedIds: exists
+      ? state.expandedIds.filter(id => id !== itemKey)
+      : [...state.expandedIds, itemKey],
+  }))
+  // L2 scenario/ls returns paths with empty body; lazily fetch Markdown content on expand.
+  if (!exists && prev.layer === 'L2' && rt.selection) {
+    const target = prev.items.find((item, index) => `${prev.layer}:${item.id || index}` === itemKey)
+    if (target && target.body.trim() === '' && target.id.trim() !== '') {
+      const gen = rt.generation
+      const selection = rt.selection
+      const path = target.id.trim()
+      try {
+        const scene = await readL2Scene($, rt.api, selection, path)
+        if (gen !== rt.generation || rt.ended) return
+        await update($, memoryAtom, state => {
+          if (state.layer !== 'L2') return state
+          return {
+            ...state,
+            items: state.items.map(item =>
+              item.id === path ? { ...item, body: scene.body || '(empty)', createdAt: scene.updatedAt ?? item.createdAt } : item,
+            ),
+          }
+        })
+      } catch (error) {
+        if (gen !== rt.generation || rt.ended) return
+        await update($, memoryAtom, state => ({ ...state, error: errorMessage(error) }))
+      }
     }
-  })
+  }
 }
 
 async function writeTurnMemory(
@@ -830,6 +924,10 @@ export const register: Register = (on, options) => {
     endpointReason: '',
     lastUserText: '',
     lastInjectionKey: '',
+    composeObserved: false,
+    submittedTurns: 0,
+    lastProfileActivityKey: '',
+    lastContextProfileKey: '',
     turnTools: [],
     learnQueue: Promise.resolve(),
     syncInFlight: null,
@@ -851,6 +949,10 @@ export const register: Register = (on, options) => {
     rt.barSearch = ''
     rt.lastUserText = ''
     rt.lastInjectionKey = ''
+    rt.composeObserved = false
+    rt.submittedTurns = 0
+    rt.lastProfileActivityKey = ''
+    rt.lastContextProfileKey = ''
     rt.turnTools = []
     rt.teams = []
     rt.agentsByTeam = {}
@@ -991,6 +1093,9 @@ export const register: Register = (on, options) => {
     rt.bindings = null
     rt.lastUserText = ''
     rt.lastInjectionKey = ''
+    rt.submittedTurns = 0
+    rt.lastProfileActivityKey = ''
+    rt.lastContextProfileKey = ''
     rt.turnTools = []
     rt.syncInFlight = null
     await update($, catalogAtom, prev => ({
@@ -1016,6 +1121,9 @@ export const register: Register = (on, options) => {
       rt.bindings = null
       rt.lastUserText = ''
       rt.lastInjectionKey = ''
+      rt.submittedTurns = 0
+      rt.lastProfileActivityKey = ''
+      rt.lastContextProfileKey = ''
       rt.turnTools = []
       rt.syncInFlight = null
       if (rt.configured && isEndpointActive(rt)) {
@@ -1025,7 +1133,50 @@ export const register: Register = (on, options) => {
     return result
   }).catch((_, e, next) => next(e))
 
-  // ── Per-turn implicit recall & skill catalogue injection ─────────────────
+  // ── System prompt injection: expert identity (<session_context>), L3 core persona, L2 scene index & skills ──
+
+  on('prompt.compose', async ($, e, next) => {
+    const base = await next(e)
+    if (!rt.configured || e.traits.includes('bare')) return base
+    const liveModel = e.model?.trim() || (await safeGetSessionModel($))
+    if (liveModel !== '' && liveModel !== rt.currentModel) {
+      await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
+    }
+    if (!isEndpointActive(rt)) return base
+    const flags = effectiveFlags(rt.config, rt.toggles)
+    if (!flags.injectMemory) return base
+
+    const isAnalysis = e.traits.includes('analysis')
+    if (!isAnalysis) rt.composeObserved = true
+
+    const selection = isAnalysis ? rt.selection : await ensureSelection($, rt)
+    if (!selection) return base
+
+    const profile = isAnalysis
+      ? peekCachedAgentProfile(rt.api, selection)
+      : await getAgentProfile($, rt.api, selection)
+    if (!profile) return base
+
+    const profileText = formatExpertProfileSection(selection, profile, {
+      includeSkillIndex: rt.config.skillIndex,
+      enableTools: rt.config.enableTools,
+    })
+    if (profileText === '') return base
+
+    if (!isAnalysis) {
+      await recordProfileActivity($, rt, selection, profile, 'system')
+    }
+
+    const kept = base.sections.filter(section => section.id !== 'agent-memory:profile')
+    return {
+      sections: [
+        ...kept,
+        { id: 'agent-memory:profile', text: profileText, scope: 'session' as const },
+      ],
+    }
+  }).catch((_, e, next) => next(e))
+
+  // ── Per-turn dynamic L1/L0 recall & profile warm-up ──────────────────────
 
   on('prompt.submit', async ($, e, next) => {
     if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(e.origin.kind)) {
@@ -1063,6 +1214,7 @@ export const register: Register = (on, options) => {
     rt.firstTurnConfirmed = true
     rt.lastUserText = query
     rt.turnTools = []
+    const turnNumber = ++rt.submittedTurns
 
     if (!flags.injectMemory) return next(e)
 
@@ -1073,7 +1225,12 @@ export const register: Register = (on, options) => {
     const dedupeKey = `${sessionId}:${selection.agentId}:${query}`
     if (rt.lastInjectionKey === dedupeKey) return next(e)
 
-    const bundle = await buildRecallContext($, rt.api, selection, query)
+    // Warm the expert profile cache in parallel with per-turn L1/L0 dynamic recall so prompt.compose hits cache in 0ms.
+    const [profileRes, recall] = await Promise.all([
+      getAgentProfile($, rt.api, selection).catch(() => null),
+      buildDynamicRecallContext($, rt.api, selection, query, rt.config.layers),
+    ])
+
     const now = await $.clock.now()
     await update($, activityAtom, prev => ({
       ...prev,
@@ -1081,18 +1238,37 @@ export const register: Register = (on, options) => {
         at: now,
         agentId: selection.agentId,
         agentName: selection.agentName,
-        hits: bundle.hitsCount,
-        layers: bundle.layersUsed,
-        ms: bundle.ms,
-        ...(bundle.error ? { error: bundle.error } : {}),
+        hits: recall.hitsCount,
+        layers: recall.layersUsed,
+        ms: recall.ms,
+        ...(recall.error ? { error: recall.error } : {}),
       },
     }))
 
-    if (!bundle.contextText) return next(e)
+    const contextBlocks: string[] = []
+    // Fallback: if a runtime never invokes prompt.compose (detected on turn 2+), attach the expert profile once in context.
+    const profileKey = `${sessionId}:${selection.agentId}`
+    if (profileRes && !rt.composeObserved && turnNumber >= 2 && rt.lastContextProfileKey !== profileKey) {
+      const profileText = formatExpertProfileSection(selection, profileRes, {
+        includeSkillIndex: rt.config.skillIndex,
+        enableTools: rt.config.enableTools,
+      })
+      if (profileText !== '') {
+        contextBlocks.push(profileText)
+        rt.lastContextProfileKey = profileKey
+        await recordProfileActivity($, rt, selection, profileRes, 'context')
+      }
+    }
+
+    if (recall.contextText) {
+      contextBlocks.push(recall.contextText)
+    }
+
+    if (contextBlocks.length === 0) return next(e)
     rt.lastInjectionKey = dedupeKey
     return next({
       ...e,
-      context: [...(e.context ?? []), bundle.contextText],
+      context: [...(e.context ?? []), ...contextBlocks],
     })
   }).catch((_, e, next) => next(e))
 
@@ -1476,7 +1652,7 @@ export const register: Register = (on, options) => {
         setMemoryQuery: async query => {
           await update($, memoryAtom, prev => ({ ...prev, query }))
         },
-        toggleMemoryExpand: itemKey => toggleMemoryExpandAction($, itemKey),
+        toggleMemoryExpand: itemKey => toggleMemoryExpandAction($, rt, itemKey),
         toggleFlag: key => toggleFlagAction($, rt, key),
         toggleIgnoreCurrentModel: () => toggleIgnoreCurrentModelAction($, rt, 'toggle').then(() => undefined),
         closePane: () => $.ui.close({ id: PANE_ID }),

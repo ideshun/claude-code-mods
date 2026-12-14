@@ -55,6 +55,29 @@ export type ConversationEntry = {
   tool_call_id?: string
 }
 
+export type AgentDetailInfo = {
+  agentId: string
+  teamId: string
+  name: string
+  description: string
+  prompt: string
+}
+
+export type L2SceneEntry = {
+  path: string
+  summary?: string
+  updatedAt?: string
+}
+
+export type AgentProfileBundle = {
+  detail: AgentDetailInfo
+  l3Content: string
+  l2Scenes: L2SceneEntry[]
+  skillListing: string | null
+  ms: number
+  error?: string
+}
+
 type Envelope = {
   code?: number
   message?: string
@@ -69,6 +92,8 @@ export type AgentMemoryApiContext = {
   teamsCache: TimedCache<AgentMemoryTeam[]> | null
   serverDefaultCache: TimedCache<AgentMemoryServerDefault | null> | null
   agentsCache: Map<string, TimedCache<AgentMemoryAgent[]>>
+  agentDetailCache: Map<string, TimedCache<AgentDetailInfo>>
+  profileCache: Map<string, TimedCache<AgentProfileBundle>>
   blocksCache: Map<string, { blockId: string; counts: AgentMemoryLayerCounts | null }>
   knowledgeCache: Map<string, TimedCache<KnowledgeResource[]>>
   bindingsCache: Map<string, TimedCache<AgentMemoryBindings | null>>
@@ -82,6 +107,8 @@ export function createApiContext(config: AgentMemoryConfig): AgentMemoryApiConte
     teamsCache: null,
     serverDefaultCache: null,
     agentsCache: new Map(),
+    agentDetailCache: new Map(),
+    profileCache: new Map(),
     blocksCache: new Map(),
     knowledgeCache: new Map(),
     bindingsCache: new Map(),
@@ -94,6 +121,8 @@ export function clearApiCaches(api: AgentMemoryApiContext): void {
   api.teamsCache = null
   api.serverDefaultCache = null
   api.agentsCache.clear()
+  api.agentDetailCache.clear()
+  api.profileCache.clear()
   api.blocksCache.clear()
   api.knowledgeCache.clear()
   api.bindingsCache.clear()
@@ -294,11 +323,181 @@ export async function listAgents($: ApiHost, api: AgentMemoryApiContext, teamId:
       agentId: String(item.agent_id),
       name: String(item.name ?? item.agent_id),
       description: String(item.description ?? ''),
+      prompt: typeof item.prompt === 'string' ? item.prompt : '',
       status: String(item.status ?? 'active'),
       owned: item.owner_user_id === me.userId,
     }))
   api.agentsCache.set(teamId, { at: now, value: items })
   return items
+}
+
+export async function getAgentDetail(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  selection: Pick<AgentMemorySelection, 'teamId' | 'agentId' | 'agentName'>,
+  force = false,
+): Promise<AgentDetailInfo> {
+  const now = await $.clock.now()
+  const cached = api.agentDetailCache.get(selection.agentId)
+  if (!force && cached && now - cached.at < api.config.refreshMs * 6) {
+    return cached.value
+  }
+  const fallbackFromList = (): AgentDetailInfo => {
+    const listed = api.agentsCache.get(selection.teamId)?.value.find(item => item.agentId === selection.agentId)
+    return {
+      agentId: selection.agentId,
+      teamId: selection.teamId,
+      name: listed?.name || selection.agentName || selection.agentId,
+      description: listed?.description ?? '',
+      prompt: listed?.prompt ?? '',
+    }
+  }
+  try {
+    const data = await hub($, api, 'agent/get', { agent_id: selection.agentId })
+    const fallback = fallbackFromList()
+    const detail: AgentDetailInfo = {
+      agentId: typeof data.agent_id === 'string' && data.agent_id !== '' ? data.agent_id : selection.agentId,
+      teamId: typeof data.team_id === 'string' && data.team_id !== '' ? data.team_id : selection.teamId,
+      name: typeof data.name === 'string' && data.name.trim() !== '' ? data.name.trim() : fallback.name,
+      description: typeof data.description === 'string' ? data.description.trim() : fallback.description,
+      prompt: typeof data.prompt === 'string' ? data.prompt.trim() : fallback.prompt,
+    }
+    api.agentDetailCache.set(selection.agentId, { at: now, value: detail })
+    return detail
+  } catch {
+    const fallback = fallbackFromList()
+    api.agentDetailCache.set(selection.agentId, { at: now, value: fallback })
+    return fallback
+  }
+}
+
+export function stripSceneNavigation(content: string): string {
+  const idx = content.indexOf('## 🗺️ Scene Navigation')
+  if (idx === -1) return content.trim()
+  return content.slice(0, idx).replace(/\s*-{3,}\s*$/, '').trim()
+}
+
+export async function getL3CoreMemory(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  selection: AgentMemorySelection,
+  force = false,
+): Promise<string> {
+  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId, force)
+  const data = await chatMemory($, api, 'layer', { block_id: blockId, layer: 'L3', limit: 1, offset: 0 })
+  const items = Array.isArray(data.items) ? data.items.map(asObject) : []
+  const body = typeof items[0]?.body === 'string' ? items[0].body : ''
+  return stripSceneNavigation(body)
+}
+
+export async function listL2Scenes(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  selection: AgentMemorySelection,
+  force = false,
+): Promise<L2SceneEntry[]> {
+  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId, force)
+  const data = await chatMemory($, api, 'layer', { block_id: blockId, layer: 'L2', limit: 100, offset: 0 })
+  const items = Array.isArray(data.items) ? data.items.map(asObject) : []
+  return items
+    .map(item => {
+      const path = typeof item.title === 'string' && item.title.trim() !== ''
+        ? item.title.trim()
+        : typeof item.id === 'string'
+          ? item.id.trim()
+          : ''
+      if (path === '') return null
+      const summary = typeof item.body === 'string' && item.body.trim() !== '' ? item.body.trim() : undefined
+      const updatedAt = typeof item.created_at === 'string' && item.created_at !== '' ? item.created_at : undefined
+      return { path, ...(summary ? { summary } : {}), ...(updatedAt ? { updatedAt } : {}) }
+    })
+    .filter((entry): entry is L2SceneEntry => entry !== null)
+}
+
+export async function readL2Scene(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  selection: AgentMemorySelection,
+  path: string,
+): Promise<{ path: string; body: string; updatedAt?: string }> {
+  const cleanPath = path.trim()
+  if (cleanPath === '') throw new Error('L2 scene path is required.')
+  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId)
+  const data = await chatMemory($, api, 'layer', { block_id: blockId, layer: 'L2', path: cleanPath })
+  const items = Array.isArray(data.items) ? data.items.map(asObject) : []
+  const first = items[0]
+  return {
+    path: cleanPath,
+    body: typeof first?.body === 'string' ? first.body.trim() : '',
+    updatedAt: typeof first?.created_at === 'string' ? first.created_at : undefined,
+  }
+}
+
+export function peekCachedAgentProfile(
+  api: AgentMemoryApiContext,
+  selection: Pick<AgentMemorySelection, 'teamId' | 'agentId'>,
+): AgentProfileBundle | null {
+  return api.profileCache.get(`${selection.teamId}:${selection.agentId}`)?.value ?? null
+}
+
+export async function getAgentProfile(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  selection: AgentMemorySelection,
+  options?: { force?: boolean; includeL3?: boolean; includeL2?: boolean; includeSkills?: boolean },
+): Promise<AgentProfileBundle> {
+  const key = `${selection.teamId}:${selection.agentId}`
+  const now = await $.clock.now()
+  const cached = api.profileCache.get(key)
+  if (!options?.force && cached && now - cached.at < api.config.refreshMs * 6) {
+    return cached.value
+  }
+  const startedAt = now
+  const includeL3 = options?.includeL3 ?? api.config.layers.includes('L3')
+  const includeL2 = options?.includeL2 ?? api.config.layers.includes('L2')
+  const includeSkills = options?.includeSkills ?? api.config.skillIndex
+
+  const [detailRes, l3Res, l2Res, skillsRes] = await Promise.allSettled([
+    getAgentDetail($, api, selection, Boolean(options?.force)),
+    includeL3 ? getL3CoreMemory($, api, selection, Boolean(options?.force)) : Promise.resolve(''),
+    includeL2 ? listL2Scenes($, api, selection, Boolean(options?.force)) : Promise.resolve([] as L2SceneEntry[]),
+    includeSkills ? getSkillIndex($, api, selection.teamId, selection.agentId) : Promise.resolve(null),
+  ])
+
+  const finishedAt = await $.clock.now()
+  const errors: string[] = []
+  const detail: AgentDetailInfo = detailRes.status === 'fulfilled'
+    ? detailRes.value
+    : {
+      agentId: selection.agentId,
+      teamId: selection.teamId,
+      name: selection.agentName,
+      description: '',
+      prompt: '',
+    }
+  if (detailRes.status === 'rejected') {
+    errors.push(detailRes.reason instanceof Error ? detailRes.reason.message : String(detailRes.reason))
+  }
+  const l3Content = l3Res.status === 'fulfilled' ? l3Res.value : ''
+  if (l3Res.status === 'rejected') {
+    errors.push(l3Res.reason instanceof Error ? l3Res.reason.message : String(l3Res.reason))
+  }
+  const l2Scenes = l2Res.status === 'fulfilled' ? l2Res.value : []
+  if (l2Res.status === 'rejected') {
+    errors.push(l2Res.reason instanceof Error ? l2Res.reason.message : String(l2Res.reason))
+  }
+  const skillListing = skillsRes.status === 'fulfilled' ? skillsRes.value : null
+
+  const bundle: AgentProfileBundle = {
+    detail,
+    l3Content,
+    l2Scenes,
+    skillListing,
+    ms: Math.max(0, finishedAt - startedAt),
+    ...(errors.length > 0 ? { error: errors[0] } : {}),
+  }
+  api.profileCache.set(key, { at: finishedAt, value: bundle })
+  return bundle
 }
 
 export async function getUserSessionDefault(
@@ -468,17 +667,92 @@ export async function recallMemories(
   api: AgentMemoryApiContext,
   selection: AgentMemorySelection,
   query: string,
-  overrides?: { layers?: AgentMemoryLayer[]; limit?: number },
+  overrides?: { layers?: AgentMemoryLayer[]; limit?: number; path?: string },
 ): Promise<AgentMemoryHit[]> {
   const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId)
   const layers = overrides?.layers ?? api.config.layers
   const limit = overrides?.limit ?? api.config.topK
+  const cleanQuery = query.trim()
+  const cleanPath = (overrides?.path ?? '').trim()
   const collected: AgentMemoryHit[] = []
   const seen = new Set<string>()
+
+  // Direct L2 scene file read when a path is specified.
+  if (cleanPath !== '') {
+    const scene = await readL2Scene($, api, selection, cleanPath)
+    if (scene.body !== '') {
+      return [{
+        id: scene.path,
+        title: scene.path,
+        layer: 'L2',
+        body: scene.body,
+        createdAt: scene.updatedAt,
+        score: null,
+      }]
+    }
+    return []
+  }
+
   for (const layer of layers) {
+    if (layer === 'L3') {
+      try {
+        const core = await getL3CoreMemory($, api, selection)
+        if (core !== '' && !seen.has(core)) {
+          seen.add(core)
+          collected.push({ id: 'core', title: 'core memory', layer: 'L3', body: core, score: null })
+        }
+      } catch {
+        continue
+      }
+      continue
+    }
+
+    if (layer === 'L2') {
+      try {
+        const scenes = await listL2Scenes($, api, selection)
+        const tokens = cleanQuery.toLowerCase().split(/\s+/).filter(Boolean)
+        const matched = tokens.length === 0
+          ? scenes.slice(0, limit)
+          : scenes.filter(entry => {
+            const hay = `${entry.path} ${entry.summary ?? ''}`.toLowerCase()
+            return tokens.some(tok => hay.includes(tok))
+          }).slice(0, limit)
+        const targets = matched.length > 0 ? matched : (cleanQuery === '' ? scenes.slice(0, limit) : [])
+        for (const entry of targets) {
+          let body = entry.summary ?? ''
+          if (body === '' && targets.length <= 3) {
+            try {
+              const full = await readL2Scene($, api, selection, entry.path)
+              body = full.body
+            } catch {
+              body = ''
+            }
+          }
+          const display = body !== '' ? body : entry.path
+          if (seen.has(display)) continue
+          seen.add(display)
+          collected.push({
+            id: entry.path,
+            title: entry.path,
+            layer: 'L2',
+            body: display,
+            createdAt: entry.updatedAt,
+            score: null,
+          })
+          if (collected.length >= limit * 2) break
+        }
+      } catch {
+        continue
+      }
+      continue
+    }
+
+    // L1 & L0 use /api/v1/chat-memory/search when query is present, else /layer.
     let data: Record<string, unknown>
     try {
-      data = await chatMemory($, api, 'search', { block_id: blockId, layer, query, limit })
+      data = cleanQuery !== ''
+        ? await chatMemory($, api, 'search', { block_id: blockId, layer, query: cleanQuery, limit })
+        : await chatMemory($, api, 'layer', { block_id: blockId, layer, limit, offset: 0 })
     } catch {
       continue
     }
@@ -489,6 +763,7 @@ export async function recallMemories(
       seen.add(body)
       collected.push({
         id: typeof item.id === 'string' ? item.id : '',
+        title: typeof item.title === 'string' ? item.title : undefined,
         layer,
         body,
         role: typeof item.role === 'string' ? item.role : undefined,
@@ -513,11 +788,13 @@ export async function browseMemories(
 ): Promise<{ items: AgentMemoryHit[]; counts: AgentMemoryLayerCounts | null; total: number | null }> {
   const info = await getBlockInfo($, api, selection.teamId, selection.agentId, true)
   const trimmed = query.trim()
-  const data = trimmed === ''
-    ? await chatMemory($, api, 'layer', { block_id: info.blockId, layer, limit, offset })
-    : await chatMemory($, api, 'search', { block_id: info.blockId, layer, query: trimmed, limit })
+  // Hub /chat-memory/search only supports L0/L1; L2/L3 must use /chat-memory/layer.
+  const canServerSearch = trimmed !== '' && (layer === 'L0' || layer === 'L1')
+  const data = canServerSearch
+    ? await chatMemory($, api, 'search', { block_id: info.blockId, layer, query: trimmed, limit })
+    : await chatMemory($, api, 'layer', { block_id: info.blockId, layer, limit, offset })
   const rawItems = Array.isArray(data.items) ? data.items.map(asObject) : []
-  const items: AgentMemoryHit[] = rawItems.map(item => ({
+  let items: AgentMemoryHit[] = rawItems.map(item => ({
     id: typeof item.id === 'string' ? item.id : '',
     layer,
     body: typeof item.body === 'string' ? item.body : '',
@@ -526,7 +803,13 @@ export async function browseMemories(
     createdAt: typeof item.created_at === 'string' ? item.created_at : '',
     score: typeof item.score === 'number' ? item.score : null,
   }))
-  const total = typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : null
+  if (trimmed !== '' && !canServerSearch) {
+    const needle = trimmed.toLowerCase()
+    items = items.filter(item => `${item.title ?? ''} ${item.id} ${item.body}`.toLowerCase().includes(needle))
+  }
+  const total = trimmed !== '' && !canServerSearch
+    ? items.length
+    : (typeof data.total === 'number' && Number.isFinite(data.total) ? data.total : null)
   return { items, counts: info.counts, total }
 }
 

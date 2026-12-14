@@ -9,6 +9,7 @@ export type AgentMemoryAgent = {
   agentId: string
   name: string
   description: string
+  prompt?: string
   status: string
   owned: boolean
 }
@@ -76,6 +77,19 @@ export type AgentMemoryHealth = {
 }
 
 export type AgentMemoryActivity = {
+  profile?: {
+    at: number
+    agentId: string
+    agentName: string
+    hasPrompt: boolean
+    promptChars: number
+    l3Chars: number
+    l2Count: number
+    skillsCount: number
+    via: 'system' | 'context'
+    ms: number
+    error?: string
+  }
   recall?: {
     at: number
     agentId: string
