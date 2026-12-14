@@ -200,7 +200,7 @@ export function renderAbovePromptBar({
 
   // Never show def/default on the top Expert trigger button; show current/default right-aligned in dropdown rows.
   const agentTriggerText = catalog.selection
-    ? truncate(catalog.selection.agentName, compact ? 12 : 22)
+    ? truncate(catalog.selection.agentName, compact ? 12 : 28)
     : msg(locale, '不使用专家', 'No expert')
 
   const dotColor = ui.error !== ''
@@ -222,8 +222,8 @@ export function renderAbovePromptBar({
 
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-        <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1}>
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingX="xs">
+        <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={1}>
           <Text color={dotColor} size="caption">●</Text>
           {picker === 'team' ? (
             <Button
@@ -283,7 +283,6 @@ export function renderAbovePromptBar({
               <Text size="caption">{msg(locale, '记忆', 'Memory')}</Text>
             </Button>
           )}
-          {!compact && <Text dimColor size="caption">·</Text>}
           {!compact && (
             <Button
               key="am:refresh"
@@ -294,7 +293,6 @@ export function renderAbovePromptBar({
               <Text size="caption">{ui.loading ? msg(locale, '同步中', 'Syncing') : msg(locale, '刷新', 'Refresh')}</Text>
             </Button>
           )}
-          {!compact && <Text dimColor size="caption">·</Text>}
           <Button
             key="am:open-pane"
             plain
@@ -309,16 +307,17 @@ export function renderAbovePromptBar({
       {/* First-turn confirmation card: opt-in to attach recommended expert, switch expert, or skip for plain chat */}
       {picker === 'confirm' && (
         <Box
-          marginTop="xs"
+          marginTop="sm"
           borderStyle="round"
           borderColor="promptBorder"
-          paddingX="sm"
-          paddingY="xs"
+          borderDimColor
+          paddingX="md"
+          paddingY="sm"
           flexDirection="column"
-          gap="xs"
+          gap="sm"
         >
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-            <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={1}>
               <Text color="claude" size="caption">●</Text>
               <Text size="footnote" weight="semibold">
                 {msg(locale, '首次会话：是否关联 Agent Memory 团队资产？', 'First turn: connect Agent Memory team assets?')}
@@ -344,7 +343,7 @@ export function renderAbovePromptBar({
             </Text>
           )}
 
-          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm">
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm" paddingTop="xs">
             {catalog.selection && (
               <Button
                 key="am:confirm-attach"
@@ -354,8 +353,8 @@ export function renderAbovePromptBar({
                 <Text size="footnote" weight="medium">
                   {msg(
                     locale,
-                    `关联「${truncate(catalog.selection.agentName, compact ? 14 : 26)}」（推荐）`,
-                    `Connect "${truncate(catalog.selection.agentName, compact ? 14 : 26)}" (Recommended)`,
+                    `关联「${truncate(catalog.selection.agentName, compact ? 14 : 30)}」（推荐）`,
+                    `Connect "${truncate(catalog.selection.agentName, compact ? 14 : 30)}" (Recommended)`,
                   )}
                 </Text>
               </Button>
@@ -384,8 +383,8 @@ export function renderAbovePromptBar({
 
       {/* Team Picker: full-stretch search input + scrollable full list */}
       {picker === 'team' && (
-        <Box marginTop="xs" flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
+        <Box marginTop="sm" flexDirection="column" gap="sm">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingX="xs">
             <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
                 key="am:bar-search"
@@ -426,10 +425,10 @@ export function renderAbovePromptBar({
             borderStyle="round"
             borderColor="promptBorder"
             borderDimColor
-            paddingX="sm"
-            paddingY="xs"
+            paddingX="md"
+            paddingY="sm"
             flexDirection="column"
-            gap="xs"
+            gap="sm"
           >
             {visibleTeams.length === 0 ? (
               <Text dimColor size="caption">
@@ -486,8 +485,8 @@ export function renderAbovePromptBar({
 
       {/* Expert Picker: full-stretch search input + scrollable full list */}
       {picker === 'agent' && (
-        <Box marginTop="xs" flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
+        <Box marginTop="sm" flexDirection="column" gap="sm">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingX="xs">
             <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
                 key="am:bar-search"
@@ -547,10 +546,10 @@ export function renderAbovePromptBar({
             borderStyle="round"
             borderColor="promptBorder"
             borderDimColor
-            paddingX="sm"
-            paddingY="xs"
+            paddingX="md"
+            paddingY="sm"
             flexDirection="column"
-            gap="xs"
+            gap="sm"
           >
             {visibleAgents.length === 0 ? (
               <Text dimColor size="caption">
