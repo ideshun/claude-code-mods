@@ -748,8 +748,8 @@ export function renderAgentMemoryPane({
         {toggleButton(
           'pickOnFirstTurn',
           flags.pickOnFirstTurn,
-          '新会话首轮发送前先弹出选人卡片（自动保留草稿、不耗模型调用）',
-          'Open expert picker before first turn sends (keeps draft, 0 tokens)',
+          '新会话首轮发送前询问是否关联团队资产（关联 / 切换 / 不关联普通对话，点完自动续发）',
+          'Ask whether to connect team assets before first turn sends (auto-sends on choice)',
         )}
         {toggleButton(
           'useServerDefault',

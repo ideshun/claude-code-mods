@@ -7,6 +7,14 @@ const BASE_OPTIONS = {
   instanceId: 'inst-1',
   userKey: 'sk-mem-secret-1234',
   language: '中文',
+  pickOnFirstTurn: false,
+} as const
+
+const DEFAULT_CONFIRM_OPTIONS = {
+  hubUrl: 'http://hub.local:8125',
+  instanceId: 'inst-1',
+  userKey: 'sk-mem-secret-1234',
+  language: '中文',
 } as const
 
 type HttpCall = {
@@ -101,6 +109,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   const registeredCommands: string[] = []
   const openedPanes: string[] = []
   const filledPrompts: string[] = []
+  const submittedPrompts: string[] = []
   let lastSubmittedContext: readonly string[] | undefined
 
   on('session.id', () => ({ value: cfg.sessionId ? cfg.sessionId() : 'sess-1' }))
@@ -136,12 +145,14 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
     return { value: { isPlaced: true } }
   })
   on('ui.close', () => ({ value: undefined }))
+  on('prompt.context', (_, e) => ({ blocks: e.blocks }))
   on('prompt.compose', () => ({
     sections: [
       { id: 'intro', text: 'You are Claude Code.', scope: 'shared' as const },
     ],
   }))
   on('prompt.submit', (_, e) => {
+    submittedPrompts.push(e.text)
     lastSubmittedContext = e.context
     return { text: e.text, ...(e.context ? { context: e.context } : {}), origin: e.origin }
   })
@@ -385,6 +396,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
     registeredCommands,
     openedPanes,
     filledPrompts,
+    submittedPrompts,
     getLastContext: () => lastSubmittedContext,
     flush,
   }
@@ -1018,29 +1030,114 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
   expect(workStatus.text).toContain('前端团队 / React专家')
 })
 
-test('pickOnFirstTurn pauses first prompt, opens AbovePrompt expert dropdown, restores draft, and sends cleanly on retry', {
-  options: { ...BASE_OPTIONS, pickOnFirstTurn: true },
+test('first-turn confirm card defaults on: supports connect-and-auto-send, switch-expert-and-auto-send, and @mention draft preservation', {
+  options: DEFAULT_CONFIRM_OPTIONS,
 }, async ($, on) => {
-  const h = setupHarness(on)
+  let sid = 'confirm-sess-1'
+  const h = setupHarness(on, { sessionId: () => sid })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
 
-  // First turn: dropped without sending to model, draft restored via $.prompt.fill, bar picker opened on agent.
+  // 1) First turn pauses with 0 model calls and opens the inline confirm card above the prompt.
   const firstRes = await $.prompt.submit(userPrompt('帮我排查线上缓存穿透问题'))
   expect('drop' in firstRes && firstRes.drop).toBeTruthy()
   expect(h.filledPrompts).toContain('帮我排查线上缓存穿透问题')
-  expect(h.getLastContext()).toBeUndefined()
+  expect(h.submittedPrompts.length).toBe(0)
 
   const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar.find({ key: 'am:confirm-attach' })).toBeDefined()
+  expect(await bar.find({ key: 'am:confirm-switch' })).toBeDefined()
+  expect(await bar.find({ key: 'am:confirm-skip' })).toBeDefined()
+
+  // Switch expert -> searchable dropdown -> pick PG专家 -> automatically submits pending prompt with PG专家 profile!
+  await bar.press({ key: 'am:confirm-switch' })
+  await h.flush()
   expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
   await bar.press({ key: 'am:bar-agent:t-db:a-pg' })
   await h.flush()
   await bar.unmount()
 
-  // Second submit: sends normally with the chosen PG专家's memory context!
-  const secondRes = await $.prompt.submit(userPrompt('帮我排查线上缓存穿透问题'))
-  expect('text' in secondRes && secondRes.text).toBe('帮我排查线上缓存穿透问题')
-  expect(h.getLastContext()?.join('\n')).toContain('expert="PG专家"')
+  expect(h.submittedPrompts).toContain('帮我排查线上缓存穿透问题')
+  const pgContext = await $.prompt.context({ blocks: [] })
+  const pgBlock = pgContext.blocks.find(b => b.name === 'agentMemory')
+  expect(pgBlock?.text).toContain('<session_context>')
+  expect(pgBlock?.text).toContain('name: PG专家')
+
+  // Completing the auto-submitted first turn still writes back to L0 because lastUserText was preserved.
+  await $.turn.complete(completeEvent('已排查缓存穿透，建议加布隆过滤器。'))
+  await h.flush()
+  expect(h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import')).length).toBe(1)
+
+  // 2) New session: 1-click "Connect recommended & Send" auto-submits immediately with MySQL专家.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'confirm-sess-2'
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // Before user confirms on Turn 1, prompt.context must NOT pre-inject any expert profile.
+  const preConfirmCtx = await $.prompt.context({ blocks: [] })
+  expect(preConfirmCtx.blocks.find(b => b.name === 'agentMemory')).toBeUndefined()
+
+  const s2First = await $.prompt.submit(userPrompt('检查慢查询日志配置'))
+  expect('drop' in s2First && s2First.drop).toBeTruthy()
+  const bar2 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar2.press({ key: 'am:confirm-attach' })
+  await h.flush()
+  await bar2.unmount()
+
+  expect(h.submittedPrompts).toContain('检查慢查询日志配置')
+  const s2Ctx = await $.prompt.context({ blocks: [] })
+  expect(s2Ctx.blocks.find(b => b.name === 'agentMemory')?.text).toContain('<session_context>')
+
+  // 3) New session with @file mention: clicking confirm preserves draft instead of plugin auto-submit.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'confirm-sess-3'
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const beforeSubmits = h.submittedPrompts.length
+  const s3First = await $.prompt.submit(userPrompt('请审查 @src/app.ts 的性能'))
+  expect('drop' in s3First && s3First.drop).toBeTruthy()
+  const bar3 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar3.press({ key: 'am:confirm-attach' })
+  await h.flush()
+  await bar3.unmount()
+  expect(h.submittedPrompts.length).toBe(beforeSubmits)
+})
+
+test('first-turn confirm "Skip (Plain Chat) & Send" sends without memory injection or L0 write-back', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const dropped = await $.prompt.submit(userPrompt('普通问题不需要关联团队记忆'))
+  expect('drop' in dropped && dropped.drop).toBeTruthy()
+
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar.press({ key: 'am:confirm-skip' })
+  await h.flush()
+  await bar.unmount()
+
+  // Prompt was auto-submitted as plain chat with ZERO injected context across all hooks!
+  expect(h.submittedPrompts).toContain('普通问题不需要关联团队记忆')
+  expect(h.getLastContext()).toBeUndefined()
+  const skipCtx = await $.prompt.context({ blocks: [] })
+  expect(skipCtx.blocks.find(b => b.name === 'agentMemory')).toBeUndefined()
+  const skipCompose = await $.prompt.compose(composeEvent())
+  expect(skipCompose.sections.find(s => s.id === 'agent-memory:profile')).toBeUndefined()
+
+  // Turn completion does NOT write back to L0 when skipped.
+  await $.turn.complete(completeEvent('好的，普通回答。'))
+  await h.flush()
+  expect(h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import')).length).toBe(0)
+
+  // Subsequent turn in the same skipped session also stays completely plain.
+  const searchCountBefore = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/search')).length
+  await $.prompt.submit(userPrompt('继续普通聊天第二句'))
+  expect(h.getLastContext()).toBeUndefined()
+  expect(h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/search')).length).toBe(searchCountBefore)
 })
 
 test('re-syncs default expert cleanly after /clear without requiring a new session.start', {

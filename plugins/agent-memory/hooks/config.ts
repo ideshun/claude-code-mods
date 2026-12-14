@@ -93,7 +93,7 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     defaultAgentId: String(options.defaultAgentId ?? '').trim(),
     useServerDefault: options.useServerDefault !== false,
     projectAutoMatch: options.projectAutoMatch !== false,
-    pickOnFirstTurn: options.pickOnFirstTurn === true,
+    pickOnFirstTurn: options.pickOnFirstTurn !== false,
     autoSelectExpert: options.autoSelectExpert !== false,
     injectMemory: options.injectMemory !== false,
     layers: parseLayers(options.layers),

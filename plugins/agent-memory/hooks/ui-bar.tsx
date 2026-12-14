@@ -18,8 +18,10 @@ export const NONE_AGENT_VALUE = '__none__'
 const MAX_RENDERED_ITEMS = 50
 
 export type BarActions = {
-  togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none'>) => Promise<void>
+  togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none' | 'confirm'>) => Promise<void>
   closePicker: () => Promise<void>
+  confirmAndSend: () => Promise<void>
+  skipAndSend: () => Promise<void>
   setBarSearch: (query: string) => Promise<void>
   selectTeam: (teamId: string) => Promise<void>
   selectAgent: (teamId: string, agentId: string) => Promise<void>
@@ -303,6 +305,96 @@ export function renderAbovePromptBar({
           </Button>
         </Box>
       </Box>
+
+      {/* First-turn confirmation card: opt-in to attach recommended expert, switch expert, or skip for plain chat */}
+      {picker === 'confirm' && (
+        <Box
+          marginTop="xs"
+          borderStyle="round"
+          borderColor="promptBorder"
+          paddingX="sm"
+          paddingY="xs"
+          flexDirection="column"
+          gap="xs"
+        >
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1}>
+              <Text color="claude" size="caption">●</Text>
+              <Text size="footnote" weight="semibold">
+                {msg(locale, '首次会话：是否关联 Agent Memory 团队资产？', 'First turn: connect Agent Memory team assets?')}
+              </Text>
+            </Box>
+            <Button
+              key="am:confirm-cancel"
+              plain
+              dimColor
+              onPress={() => actions.closePicker()}
+            >
+              <Text size="caption">{msg(locale, '取消 ✕', 'Cancel ✕')}</Text>
+            </Button>
+          </Box>
+
+          {ui.pendingPrompt.trim() !== '' && (
+            <Text dimColor size="caption" wrap="truncate">
+              {ui.pendingPromptAutoSend
+                ? msg(
+                  locale,
+                  `待发消息：「${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 28 : 54)}」`,
+                  `Pending: "${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 28 : 54)}"`,
+                )
+                : msg(
+                  locale,
+                  `待发消息（含附件或 @引用，选择后请按回车发送）：「${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 20 : 38)}」`,
+                  `Pending (has attachment/@mention — press Enter after choosing): "${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 20 : 38)}"`,
+                )}
+            </Text>
+          )}
+
+          <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap="sm">
+            {catalog.selection && (
+              <Button
+                key="am:confirm-attach"
+                variant="primary"
+                onPress={() => actions.confirmAndSend()}
+              >
+                <Text size="footnote" weight="medium">
+                  {ui.pendingPromptAutoSend
+                    ? msg(
+                      locale,
+                      `✓ 关联「${truncate(catalog.selection.agentName, compact ? 14 : 22)}」并发送`,
+                      `✓ Connect "${truncate(catalog.selection.agentName, compact ? 14 : 22)}" & Send`,
+                    )
+                    : msg(
+                      locale,
+                      `✓ 关联「${truncate(catalog.selection.agentName, compact ? 14 : 22)}」`,
+                      `✓ Connect "${truncate(catalog.selection.agentName, compact ? 14 : 22)}"`,
+                    )}
+                </Text>
+              </Button>
+            )}
+            <Button
+              key="am:confirm-switch"
+              variant="secondary"
+              onPress={() => actions.togglePicker('agent')}
+            >
+              <Text size="footnote" weight="medium">
+                {msg(locale, '切换团队 / 专家', 'Switch Team / Expert')}
+              </Text>
+            </Button>
+            <Button
+              key="am:confirm-skip"
+              variant="secondary"
+              onPress={() => actions.skipAndSend()}
+            >
+              <Text size="footnote">
+                {ui.pendingPromptAutoSend
+                  ? msg(locale, '不关联（仅普通对话）并发送', 'Skip (Plain Chat) & Send')
+                  : msg(locale, '不关联（仅普通对话）', 'Skip (Plain Chat)')}
+              </Text>
+            </Button>
+          </Box>
+        </Box>
+      )}
 
       {/* Team Picker: full-stretch search input + scrollable full list */}
       {picker === 'team' && (

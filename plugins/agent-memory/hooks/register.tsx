@@ -102,6 +102,9 @@ type Runtime = {
   workspaceKey: string
   projectName: string
   firstTurnConfirmed: boolean
+  sessionSkipped: boolean
+  pendingPrompt: string
+  pendingPromptAutoSend: boolean
   activeTeamId: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
@@ -175,6 +178,24 @@ async function safeFillPrompt($: EngineInterface, text: string): Promise<void> {
   }
 }
 
+async function safeSubmitPrompt($: EngineInterface, text: string): Promise<boolean> {
+  const clean = text.trim()
+  if (clean === '') return false
+  try {
+    await $.prompt.submit({ text: clean, asUser: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function canAutoResendPrompt(text: string, hasAttachments: boolean): boolean {
+  if (hasAttachments) return false
+  if (text.trim() === '') return false
+  // Plugin-submitted prompts do not expand @file mentions; keep draft for manual Enter in that case.
+  return !/(?:^|\s)@\S/.test(text)
+}
+
 async function safeReadModelLabels($: EngineInterface): Promise<Record<string, string>> {
   const labels: Record<string, string> = {}
   try {
@@ -207,6 +228,14 @@ function lookupModelLabel(labels: Record<string, string>, modelId: string): stri
 function safeInvalidateUi($: EngineInterface) {
   try {
     $.ui.invalidate('ui.render')
+  } catch {
+    // ignore if surface/test harness does not support invalidate
+  }
+}
+
+function safeInvalidatePromptContext($: EngineInterface) {
+  try {
+    $.ui.invalidate('prompt.context')
   } catch {
     // ignore if surface/test harness does not support invalidate
   }
@@ -325,6 +354,7 @@ async function applySelection(
   rt.bindings = null
   rt.activeTeamId = stamped.teamId
   rt.firstTurnConfirmed = true
+  rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
@@ -485,7 +515,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
           }
         }
         pickedAutomatically = selection !== null
-        if (selection && pickedAutomatically && gen === rt.generation && !rt.ended) {
+        if (selection && pickedAutomatically && (!flags.pickOnFirstTurn || rt.firstTurnConfirmed) && gen === rt.generation && !rt.ended) {
           const now = await $.clock.now()
           // Persist for this session only; keep `last-selection-v1` & `workspace-selections-v1` for explicit user choices.
           selection = await saveSessionSelection($, sessionId, selection, now, { updateLastLocal: false })
@@ -550,10 +580,11 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
 }
 
 async function ensureSelection($: EngineInterface, rt: Runtime): Promise<AgentMemorySelection | null> {
+  if (rt.sessionSkipped) return null
   if (rt.selection) return rt.selection
   if (!rt.configured) return null
   await syncCatalog($, rt, false)
-  return rt.selection
+  return rt.sessionSkipped ? null : rt.selection
 }
 
 async function resolveToolScope($: EngineInterface, rt: Runtime): Promise<ToolScope> {
@@ -656,7 +687,7 @@ async function selectTeamAction(
 async function toggleBarPickerAction(
   $: EngineInterface,
   rt: Runtime,
-  picker: Exclude<AgentMemoryBarPicker, 'none'>,
+  picker: Exclude<AgentMemoryBarPicker, 'none' | 'confirm'>,
 ) {
   const prevUi = await read($, uiAtom)
   const nextPicker: AgentMemoryBarPicker = prevUi.barPicker === picker ? 'none' : picker
@@ -676,11 +707,61 @@ async function toggleBarPickerAction(
   }
 }
 
+async function consumeAndMaybeAutoSend($: EngineInterface, rt: Runtime) {
+  const pending = rt.pendingPrompt
+  const autoSend = rt.pendingPromptAutoSend
+  rt.pendingPrompt = ''
+  rt.pendingPromptAutoSend = false
+  await update($, uiAtom, prev => ({
+    ...prev,
+    pendingPrompt: '',
+    pendingPromptAutoSend: false,
+  }))
+  safeInvalidatePromptContext($)
+  if (pending !== '' && autoSend) {
+    // Preserve lastUserText for turn.complete L0 write-back even when plugin-initiated $.prompt.submit bypasses own prompt.submit hook.
+    rt.lastUserText = pending.trim()
+    rt.turnTools = []
+    if (!rt.sessionSkipped && rt.selection) {
+      await getAgentProfile($, rt.api, rt.selection).catch(() => null)
+    }
+    await safeFillPrompt($, '')
+    await safeSubmitPrompt($, pending)
+  }
+}
+
 async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
   rt.firstTurnConfirmed = true
   rt.barPicker = 'none'
   rt.barSearch = ''
+  rt.pendingPrompt = ''
+  rt.pendingPromptAutoSend = false
+  await update($, uiAtom, prev => ({
+    ...prev,
+    barPicker: 'none' as const,
+    barSearch: '',
+    pendingPrompt: '',
+    pendingPromptAutoSend: false,
+  }))
+}
+
+async function confirmAttachAction($: EngineInterface, rt: Runtime) {
+  rt.firstTurnConfirmed = true
+  rt.sessionSkipped = false
+  rt.barPicker = 'none'
+  rt.barSearch = ''
   await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
+  if (rt.selection) {
+    const sessionId = await getSessionId($, rt)
+    const now = await $.clock.now()
+    await saveSessionSelection($, sessionId, rt.selection, now, { updateLastLocal: false })
+  }
+  await consumeAndMaybeAutoSend($, rt)
+}
+
+async function skipAttachAction($: EngineInterface, rt: Runtime) {
+  await clearSelectionAction($, rt)
+  await consumeAndMaybeAutoSend($, rt)
 }
 
 async function setBarSearchAction($: EngineInterface, rt: Runtime, query: string) {
@@ -712,12 +793,18 @@ async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string
     agentId: agent.agentId,
     agentName: agent.name,
   })
+  if (rt.pendingPrompt !== '') {
+    await consumeAndMaybeAutoSend($, rt)
+  }
 }
 
 async function useServerDefaultAction($: EngineInterface, rt: Runtime) {
   const def = serverDefaultToSelection(rt.serverDefault)
   if (!def) return
   await applySelection($, rt, def, { persist: true, updateLastLocal: true })
+  if (rt.pendingPrompt !== '') {
+    await consumeAndMaybeAutoSend($, rt)
+  }
 }
 
 async function clearSelectionAction($: EngineInterface, rt: Runtime) {
@@ -726,6 +813,7 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.selection = null
   rt.bindings = null
   rt.firstTurnConfirmed = true
+  rt.sessionSkipped = true
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
@@ -906,6 +994,9 @@ export const register: Register = (on, options) => {
     workspaceKey: '',
     projectName: '',
     firstTurnConfirmed: false,
+    sessionSkipped: false,
+    pendingPrompt: '',
+    pendingPromptAutoSend: false,
     activeTeamId: '',
     barPicker: 'none',
     barSearch: '',
@@ -944,6 +1035,9 @@ export const register: Register = (on, options) => {
     rt.workspaceKey = wsInfo.key
     rt.projectName = wsInfo.name
     rt.firstTurnConfirmed = false
+    rt.sessionSkipped = false
+    rt.pendingPrompt = ''
+    rt.pendingPromptAutoSend = false
     rt.barPicker = 'none'
     rt.barSearch = ''
     rt.lastUserText = ''
@@ -1008,6 +1102,7 @@ export const register: Register = (on, options) => {
     if (persisted.sessionSelection || persisted.isCleared) {
       rt.firstTurnConfirmed = true
     }
+    rt.sessionSkipped = persisted.isCleared && !persisted.sessionSelection
 
     rt.selection = immediateSelection
     rt.activeTeamId = immediateSelection?.teamId ?? ''
@@ -1084,6 +1179,9 @@ export const register: Register = (on, options) => {
       rt.agentsByTeam = {}
     }
     rt.firstTurnConfirmed = false
+    rt.sessionSkipped = false
+    rt.pendingPrompt = ''
+    rt.pendingPromptAutoSend = false
     rt.activeTeamId = ''
     rt.barPicker = 'none'
     rt.barSearch = ''
@@ -1116,6 +1214,9 @@ export const register: Register = (on, options) => {
       rt.ended = false
       rt.currentSessionId = nextSessionId
       rt.firstTurnConfirmed = false
+      rt.sessionSkipped = false
+      rt.pendingPrompt = ''
+      rt.pendingPromptAutoSend = false
       rt.selection = null
       rt.bindings = null
       rt.lastUserText = ''
@@ -1137,14 +1238,47 @@ export const register: Register = (on, options) => {
     // After compaction, re-inject expert identity & L3/L2/skills on the next turn.
     rt.lastContextProfileKey = ''
     rt.lastInjectionKey = ''
+    safeInvalidatePromptContext($)
     return result
+  }).catch((_, e, next) => next(e))
+
+  // ── First-turn conversation context block (guarantees Turn-1 expert profile on SDK/Desktop & plugin auto-submit) ──
+
+  on('prompt.context', async ($, e, next) => {
+    const base = await next(e)
+    if (!rt.configured || !isEndpointActive(rt) || rt.sessionSkipped) return base
+    const flags = effectiveFlags(rt.config, rt.toggles)
+    if (!flags.injectMemory) return base
+    if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) return base
+
+    const selection = await ensureSelection($, rt)
+    if (!selection) return base
+
+    const sessionId = await getSessionId($, rt)
+    const profileKey = `${sessionId}:${selection.agentId}`
+    if (rt.lastContextProfileKey === profileKey) return base
+
+    const profile = await getAgentProfile($, rt.api, selection)
+    const profileText = formatExpertProfileSection(selection, profile, {
+      includeSkillIndex: rt.config.skillIndex,
+      enableTools: rt.config.enableTools,
+    })
+    if (profileText === '') return base
+
+    rt.lastContextProfileKey = profileKey
+    await recordProfileActivity($, rt, selection, profile, 'context')
+    const kept = base.blocks.filter(block => block.name !== 'agentMemory')
+    return {
+      ...base,
+      blocks: [...kept, { name: 'agentMemory', text: profileText }],
+    }
   }).catch((_, e, next) => next(e))
 
   // ── System prompt injection: expert identity (<session_context>), L3 core persona, L2 scene index & skills ──
 
   on('prompt.compose', async ($, e, next) => {
     const base = await next(e)
-    if (!rt.configured || e.traits.includes('bare')) return base
+    if (!rt.configured || e.traits.includes('bare') || rt.sessionSkipped) return base
     const liveModel = e.model?.trim() || (await safeGetSessionModel($))
     if (liveModel !== '' && liveModel !== rt.currentModel) {
       await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
@@ -1152,6 +1286,7 @@ export const register: Register = (on, options) => {
     if (!isEndpointActive(rt)) return base
     const flags = effectiveFlags(rt.config, rt.toggles)
     if (!flags.injectMemory) return base
+    if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) return base
 
     const isAnalysis = e.traits.includes('analysis')
     if (!isAnalysis) rt.composeObserved = true
@@ -1191,7 +1326,8 @@ export const register: Register = (on, options) => {
   // ── Per-turn dynamic L1/L0 recall & Turn-1 expert profile injection ──────
 
   on('prompt.submit', async ($, e, next) => {
-    if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(e.origin.kind)) {
+    const originKind = e.origin?.kind ?? ''
+    if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(originKind)) {
       return next(e)
     }
     const liveModel = await safeGetSessionModel($)
@@ -1205,22 +1341,43 @@ export const register: Register = (on, options) => {
 
     const flags = effectiveFlags(rt.config, rt.toggles)
 
-    // Optional first-turn pause: open the searchable selector bar above the prompt and restore draft without spending tokens.
+    // First-turn opt-in confirmation: ask whether to connect team assets (recommended expert / switch / skip) at 0 token cost.
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) {
       await ensureSelection($, rt)
+      const autoSend = canAutoResendPrompt(e.text, Boolean(e.attachments && e.attachments.length > 0))
       rt.firstTurnConfirmed = true
-      rt.barPicker = 'agent'
+      rt.pendingPrompt = e.text
+      rt.pendingPromptAutoSend = autoSend
+      rt.barPicker = 'confirm'
       rt.barSearch = ''
-      await update($, uiAtom, prev => ({ ...prev, barPicker: 'agent' as const, barSearch: '' }))
+      await update($, uiAtom, prev => ({
+        ...prev,
+        barPicker: 'confirm' as const,
+        barSearch: '',
+        pendingPrompt: e.text,
+        pendingPromptAutoSend: autoSend,
+      }))
       safeInvalidateUi($)
       await safeFillPrompt($, e.text)
       return {
         drop: msg(
           rt.locale,
-          '请先在上方确认或切换团队与专家，再按一次回车发送（输入内容已保留，未消耗模型调用）。',
-          'Confirm or switch your team & expert above, then press Enter again to send (draft restored, no model tokens spent).',
+          '请在输入框上方选择是否关联 Agent Memory 团队资产（点击「关联并发送」「切换专家」或「不关联并发送」，本次未消耗模型调用）。',
+          'Choose above whether to connect Agent Memory team assets (Connect, Switch Expert, or Skip for plain chat — no model tokens spent).',
         ),
       }
+    }
+
+    if (rt.pendingPrompt !== '' || rt.barPicker === 'confirm') {
+      rt.pendingPrompt = ''
+      rt.pendingPromptAutoSend = false
+      if (rt.barPicker === 'confirm') rt.barPicker = 'none'
+      await update($, uiAtom, prev => ({
+        ...prev,
+        pendingPrompt: '',
+        pendingPromptAutoSend: false,
+        ...(prev.barPicker === 'confirm' ? { barPicker: 'none' as const } : {}),
+      }))
     }
 
     rt.firstTurnConfirmed = true
@@ -1228,7 +1385,7 @@ export const register: Register = (on, options) => {
     rt.turnTools = []
     rt.submittedTurns++
 
-    if (!flags.injectMemory) return next(e)
+    if (!flags.injectMemory || rt.sessionSkipped) return next(e)
 
     const selection = await ensureSelection($, rt)
     if (!selection) return next(e)
@@ -1586,6 +1743,8 @@ export const register: Register = (on, options) => {
       actions: {
         togglePicker: picker => toggleBarPickerAction($, rt, picker),
         closePicker: () => closeBarPickerAction($, rt),
+        confirmAndSend: () => confirmAttachAction($, rt),
+        skipAndSend: () => skipAttachAction($, rt),
         setBarSearch: query => setBarSearchAction($, rt, query),
         selectTeam: teamId => selectTeamAction($, rt, teamId, 'agent'),
         selectAgent: (teamId, agentId) => selectAgentAction($, rt, teamId, agentId),

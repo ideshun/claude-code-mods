@@ -158,7 +158,7 @@ export type AgentMemoryCatalogState = {
   } | null
 }
 
-export type AgentMemoryBarPicker = 'none' | 'team' | 'agent'
+export type AgentMemoryBarPicker = 'none' | 'confirm' | 'team' | 'agent'
 
 export type AgentMemoryUiState = {
   activeTeamId: string
@@ -166,6 +166,8 @@ export type AgentMemoryUiState = {
   search: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
+  pendingPrompt: string
+  pendingPromptAutoSend: boolean
   currentModel: string
   currentBaseUrl: string
   ignoredModels: string[]
