@@ -73,6 +73,7 @@ const paneProps = () => ({
 
 type HarnessConfig = {
   sessionId?: () => string
+  model?: () => string
   stored?: Readonly<Record<string, unknown>>
   env?: Readonly<Record<string, string>>
   failRecall?: boolean
@@ -92,6 +93,17 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   let lastSubmittedContext: readonly string[] | undefined
 
   on('session.id', () => ({ value: cfg.sessionId ? cfg.sessionId() : 'sess-1' }))
+  on('session.model', () => ({ value: cfg.model ? cfg.model() : 'memory-deepseek/deepseek-flash[1m]' }))
+  on('settings.read', () => ({
+    value: {
+      options: [
+        { model: 'memory-deepseek/deepseek-flash[1m]', label: 'DeepSeek-V4.1-Flash · Memory DeepSeek' },
+        { model: 'deepseek/deepseek-flash[1m]', label: 'DeepSeek-V4.1-Flash · DeepSeek' },
+      ],
+    },
+  }))
+  on('classic.PostModelSwitch', () => ({}))
+  on('classic.ConfigChange', () => ({}))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.end', (_, e) => ({ sessionId: e.sessionId }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
@@ -673,4 +685,100 @@ test('useServerDefault=false prefers local last selection and falls back to serv
   await h.flush()
   const next = await $.command.run(expertCmd('status'))
   expect(next.text).toContain('当前专家：数据库团队 / PG专家')
+})
+
+test('dual-strategy endpoint match: direct baseUrl domain match and real-time refresh on model switch', {
+  options: { ...BASE_OPTIONS, hubUrl: 'https://memory.corp.example.com:8125' },
+}, async ($, on) => {
+  // 1) Direct baseUrl same-domain match works even with an ordinary model name.
+  const hDomain = setupHarness(on, {
+    model: () => 'claude-sonnet-4',
+    env: { ANTHROPIC_BASE_URL: 'https://proxy.corp.example.com/claude-code/default' },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await hDomain.flush()
+  const barDomain = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barDomain.find({ key: 'am:team' })).toBeDefined()
+  await barDomain.unmount()
+})
+
+test('behind local gateway (magpie), hides card & pauses recall on non-matching model and refreshes on PostModelSwitch', {
+  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', modelMatchPatterns: 'memory-' },
+}, async ($, on) => {
+  let activeModel = 'deepseek/deepseek-flash[1m]'
+  const h = setupHarness(on, {
+    model: () => activeModel,
+    env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18787/bili/http://127.0.0.1:3425' },
+  })
+
+  // Starts on non-memory model behind 127.0.0.1 gateway: card hidden, zero Hub requests, zero prompt injection.
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  expect(h.httpCalls.length).toBe(0)
+
+  const barHidden = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barHidden.find({ key: 'am:team' })).toBeUndefined()
+  expect(await barHidden.find({ type: 'Text', text: /engine-default/ })).toBeDefined()
+  await barHidden.unmount()
+
+  await $.prompt.submit(userPrompt('普通模型提问不应注入 Agent Memory'))
+  expect(h.getLastContext()).toBeUndefined()
+
+  // Switch model to memory-deepseek/deepseek-flash[1m] via PostModelSwitch -> card appears & syncs immediately.
+  activeModel = 'memory-deepseek/deepseek-flash[1m]'
+  await $.classic.PostModelSwitch({
+    session_id: 'sess-1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/',
+    from_model: 'deepseek/deepseek-flash[1m]',
+    to_model: activeModel,
+    requested_model: activeModel,
+    source: 'picker',
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'default',
+  })
+  await h.flush()
+
+  const barVisible = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barVisible.find({ key: 'am:team' })).toBeDefined()
+  expect(await barVisible.find({ key: 'am:agent' })).toBeDefined()
+  await barVisible.unmount()
+
+  await $.prompt.submit(userPrompt('现在切换到 Memory 模型应该自动召回记忆'))
+  expect(h.getLastContext()?.join('\n')).toContain('<agent-memory ')
+
+  // Switch away to auto/dfmodel[1m] -> card hides immediately again.
+  activeModel = 'auto/dfmodel[1m]'
+  await $.classic.PostModelSwitch({
+    session_id: 'sess-1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/',
+    from_model: 'memory-deepseek/deepseek-flash[1m]',
+    to_model: activeModel,
+    requested_model: activeModel,
+    source: 'picker',
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'default',
+  })
+  await h.flush()
+
+  const barHiddenAgain = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barHiddenAgain.find({ key: 'am:team' })).toBeUndefined()
+  await barHiddenAgain.unmount()
+
+  // Disabling matchModelEndpoint via Pane toggle immediately activates the card on any model.
+  const pane = await $.ui.mount({ ...paneProps(), surface: 'desktop' })
+  await pane.press({ key: 'am:disable-endpoint-match' })
+  await h.flush()
+  await pane.unmount()
+
+  const barAlwaysOn = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barAlwaysOn.find({ key: 'am:team' })).toBeDefined()
+  await barAlwaysOn.unmount()
 })

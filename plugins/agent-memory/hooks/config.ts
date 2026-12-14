@@ -3,6 +3,12 @@ import type { AgentMemoryLayer, AgentMemoryRuntimeToggles } from '../types'
 
 export const ALL_LAYERS: readonly AgentMemoryLayer[] = ['L0', 'L1', 'L2', 'L3']
 
+const TWO_PART_TLDS = new Set([
+  'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn',
+  'co.uk', 'org.uk', 'co.jp', 'ne.jp', 'or.jp',
+  'com.hk', 'com.tw', 'com.au', 'co.kr', 'com.sg',
+])
+
 export type AgentMemoryConfig = {
   hubUrl: string
   instanceId: string
@@ -21,9 +27,17 @@ export type AgentMemoryConfig = {
   writeAssistant: boolean
   skillLearning: boolean
   showSelectorBar: boolean
+  matchModelEndpoint: boolean
+  modelMatchPatterns: string[]
   language: 'Auto' | '中文' | 'English'
   timeoutMs: number
   refreshMs: number
+}
+
+export type EndpointMatchResult = {
+  matched: boolean
+  via: 'disabled' | 'baseurl' | 'model' | 'none'
+  detail: string
 }
 
 const normalizeServiceUrl = (value: unknown) => {
@@ -47,6 +61,14 @@ export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3'
     .map(item => item.trim().toUpperCase())
     .filter((item): item is AgentMemoryLayer => allowed.has(item))
   return picked.length > 0 ? [...new Set(picked)] : [...fallback]
+}
+
+export const parseModelPatterns = (value: unknown, defaultValue = 'memory-'): string[] => {
+  const raw = value === undefined ? defaultValue : String(value ?? '')
+  return raw
+    .split(/[,\n;]+/)
+    .map(item => item.trim())
+    .filter(item => item !== '')
 }
 
 export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
@@ -76,6 +98,8 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
     showSelectorBar: options.showSelectorBar !== false,
+    matchModelEndpoint: options.matchModelEndpoint !== false,
+    modelMatchPatterns: parseModelPatterns(options.modelMatchPatterns, 'memory-'),
     language,
     // Keep strictly under Claude Code's 10,000 ms hook budget.
     timeoutMs: clampInt(options.timeoutMs, 5000, 1000, 8000),
@@ -109,8 +133,98 @@ export const resolveLocale = (config: AgentMemoryConfig, envLocale: string): 'zh
 
 export const effectiveFlags = (config: AgentMemoryConfig, toggles: AgentMemoryRuntimeToggles) => ({
   useServerDefault: toggles.useServerDefault ?? config.useServerDefault,
+  matchModelEndpoint: toggles.matchModelEndpoint ?? config.matchModelEndpoint,
   injectMemory: toggles.injectMemory ?? config.injectMemory,
   writeMemory: toggles.writeMemory ?? config.writeMemory,
   skillLearning: toggles.skillLearning ?? config.skillLearning,
   showSelectorBar: toggles.showSelectorBar ?? config.showSelectorBar,
 })
+
+const isLoopbackHost = (host: string) => host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+
+const isIpHost = (host: string) => {
+  const bare = host.replace(/^\[|\]$/g, '')
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(bare)) return true
+  return bare.includes(':')
+}
+
+const registrableDomain = (host: string): string => {
+  const clean = host.toLowerCase().replace(/\.$/, '')
+  if (clean === '' || isIpHost(clean) || isLoopbackHost(clean)) return clean
+  const parts = clean.split('.').filter(Boolean)
+  if (parts.length <= 2) return clean
+  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`
+  if (TWO_PART_TLDS.has(lastTwo) && parts.length >= 3) {
+    return `${parts[parts.length - 3]}.${lastTwo}`
+  }
+  return lastTwo
+}
+
+export const extractUrlHosts = (rawUrl: string): string[] => {
+  const text = rawUrl.trim()
+  if (text === '') return []
+  const hosts = new Set<string>()
+  const candidates = text.match(/https?:\/\/[^\s"'<>]+/gi) ?? [text]
+  for (const candidate of candidates) {
+    try {
+      const parsed = new URL(candidate)
+      if (parsed.hostname) hosts.add(parsed.hostname.toLowerCase())
+    } catch {
+      // ignore unparseable segments
+    }
+  }
+  return [...hosts]
+}
+
+export const hostsMatch = (hostA: string, hostB: string): boolean => {
+  const a = hostA.trim().toLowerCase().replace(/\.$/, '')
+  const b = hostB.trim().toLowerCase().replace(/\.$/, '')
+  if (a === '' || b === '') return false
+  if (a === b) return true
+  if (isLoopbackHost(a) && isLoopbackHost(b)) return true
+  if (isIpHost(a) || isIpHost(b) || isLoopbackHost(a) || isLoopbackHost(b)) return false
+  if (a.endsWith(`.${b}`) || b.endsWith(`.${a}`)) return true
+  const domA = registrableDomain(a)
+  const domB = registrableDomain(b)
+  return domA !== '' && domA === domB && domA.includes('.')
+}
+
+export const evaluateEndpointMatch = (
+  config: AgentMemoryConfig,
+  toggles: AgentMemoryRuntimeToggles,
+  baseUrl: string,
+  modelId: string,
+  modelLabel = '',
+): EndpointMatchResult => {
+  const flags = effectiveFlags(config, toggles)
+  if (!flags.matchModelEndpoint) {
+    return { matched: true, via: 'disabled', detail: 'endpoint-match-off' }
+  }
+
+  const hubHosts = extractUrlHosts(config.hubUrl)
+  const baseHosts = extractUrlHosts(baseUrl)
+
+  // Strategy 1: Direct / same-host or same-domain match between ANTHROPIC_BASE_URL and hubUrl.
+  for (const bHost of baseHosts) {
+    for (const hHost of hubHosts) {
+      if (hostsMatch(bHost, hHost)) {
+        return { matched: true, via: 'baseurl', detail: `${bHost} ~ ${hHost}` }
+      }
+    }
+  }
+
+  // Strategy 2: Gateway / proxy-router model pattern match (e.g. magpie -> memory-deepseek/*).
+  const target = `${modelId} ${modelLabel}`.toLowerCase().trim()
+  if (target !== '' && config.modelMatchPatterns.length > 0) {
+    for (const rawPattern of config.modelMatchPatterns) {
+      const clean = rawPattern.replace(/\*+/g, '').trim().toLowerCase()
+      if (clean !== '' && target.includes(clean)) {
+        return { matched: true, via: 'model', detail: rawPattern }
+      }
+    }
+  }
+
+  const baseDesc = baseHosts[0] || '(unset)'
+  const modelDesc = modelId || '(unknown)'
+  return { matched: false, via: 'none', detail: `base=${baseDesc}, model=${modelDesc}` }
+}

@@ -22,6 +22,10 @@ export const initialUiState: AgentMemoryUiState = {
   search: '',
   barPicker: 'none',
   barSearch: '',
+  currentModel: '',
+  currentBaseUrl: '',
+  endpointMatched: true,
+  endpointReason: '',
   loading: false,
   error: '',
   proxyWarning: '',
@@ -91,6 +95,7 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   const record = raw as Record<string, unknown>
   const out: AgentMemoryRuntimeToggles = {}
   if (typeof record.useServerDefault === 'boolean') out.useServerDefault = record.useServerDefault
+  if (typeof record.matchModelEndpoint === 'boolean') out.matchModelEndpoint = record.matchModelEndpoint
   if (typeof record.injectMemory === 'boolean') out.injectMemory = record.injectMemory
   if (typeof record.writeMemory === 'boolean') out.writeMemory = record.writeMemory
   if (typeof record.skillLearning === 'boolean') out.skillLearning = record.skillLearning

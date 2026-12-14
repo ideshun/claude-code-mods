@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {
@@ -119,6 +119,18 @@
       "title": "Show selector bar above prompt",
       "description": "Display the inline team & expert selector directly above the input box.",
       "default": true
+    },
+    "matchModelEndpoint": {
+      "type": "boolean",
+      "title": "Only activate on matching model/endpoint",
+      "description": "Only show the selector card and inject memories when ANTHROPIC_BASE_URL matches the Hub host/domain OR the active model matches Model match patterns. Refreshes automatically when switching models.",
+      "default": true
+    },
+    "modelMatchPatterns": {
+      "type": "string",
+      "title": "Model match patterns",
+      "description": "Comma-separated model ID or label keywords used behind local gateways (e.g. memory-, memory-deepseek/). Ignored when endpoint matching is off.",
+      "default": "memory-"
     },
     "language": {
       "type": "string",

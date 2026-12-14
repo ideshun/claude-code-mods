@@ -255,6 +255,23 @@ export function renderAgentMemoryPane({
       <Box flexDirection="column" gap={1}>
         {header}
         {notices}
+        {!ui.endpointMatched && flags.matchModelEndpoint && (
+          <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
+            <Text color="warning" size="caption" wrap="wrap">
+              {msg(
+                locale,
+                `当前模型或端点未匹配 Hub（${ui.endpointReason}），输入框上方卡片与记忆注入已自动暂停。切回匹配模型或关闭「按端点/模型匹配」开关后立即恢复。`,
+                `Current model/endpoint does not match Hub (${ui.endpointReason}). Selector card and memory injection are paused until you switch to a matching model or disable endpoint matching.`,
+              )}
+            </Text>
+            <Button
+              key="am:disable-endpoint-match"
+              variant="secondary"
+              label={msg(locale, '关闭端点匹配（对所有模型启用）', 'Disable endpoint match (enable for all models)')}
+              onPress={() => actions.toggleFlag('matchModelEndpoint')}
+            />
+          </Box>
+        )}
         {!configured ? (
           <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
             <Text color="warning" wrap="wrap">
@@ -600,6 +617,13 @@ export function renderAgentMemoryPane({
         <Text dimColor size="caption">{`Kernel URL: ${kernelBaseOf(config) || '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Instance ID: ${config.instanceId}`}</Text>
         <Text dimColor size="caption">{`User Key: ${config.userKey ? keyHintOf(config.userKey) : '(未配置 / unset)'}`}</Text>
+        <Text dimColor size="caption">{`Model: ${ui.currentModel || '(未知 / unknown)'}`}</Text>
+        <Text dimColor size="caption">{`ANTHROPIC_BASE_URL: ${ui.currentBaseUrl || '(未设置 / unset)'}`}</Text>
+        <Text color={ui.endpointMatched ? 'success' : 'warning'} size="caption" wrap="wrap">
+          {ui.endpointMatched
+            ? msg(locale, `端点匹配：已启用（${ui.endpointReason || 'ok'}）`, `Endpoint match: active (${ui.endpointReason || 'ok'})`)
+            : msg(locale, `端点匹配：未匹配，卡片与注入已暂停（${ui.endpointReason}）`, `Endpoint match: paused (${ui.endpointReason})`)}
+        </Text>
         {serverDefault && (
           <Text dimColor size="caption">
             {msg(
@@ -646,6 +670,12 @@ export function renderAgentMemoryPane({
 
       <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column">
         <Text bold size="caption">{msg(locale, '运行时快捷开关（立即生效并持久化）', 'Runtime toggles (saved immediately)')}</Text>
+        {toggleButton(
+          'matchModelEndpoint',
+          flags.matchModelEndpoint,
+          '仅在模型 Base URL 域名匹配 Hub 或命中模型规则时加载卡片与注入',
+          'Only activate when model baseUrl domain or model pattern matches Hub',
+        )}
         {toggleButton(
           'useServerDefault',
           flags.useServerDefault,

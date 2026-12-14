@@ -26,7 +26,14 @@ import {
   listTeams,
 } from './api'
 import type { AgentMemoryApiContext, ConversationEntry } from './api'
-import { effectiveFlags, isConfigured, kernelBaseOf, normalizeConfig, resolveLocale } from './config'
+import {
+  effectiveFlags,
+  evaluateEndpointMatch,
+  isConfigured,
+  kernelBaseOf,
+  normalizeConfig,
+  resolveLocale,
+} from './config'
 import type { AgentMemoryConfig } from './config'
 import { msg } from './i18n'
 import { buildRecallContext, cleanWriteBackText } from './prompt'
@@ -47,12 +54,12 @@ import type { ToolScope } from './tools'
 import { renderAbovePromptBar, sessionModeLabel, supportsAbovePrompt } from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v3' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v3' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v3' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v3' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v3' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v3' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v4' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v4' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v4' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v4' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v4' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v4' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
@@ -84,6 +91,11 @@ type Runtime = {
   serverDefault: AgentMemoryServerDefault | null
   bindings: AgentMemoryBindings | null
   toggles: AgentMemoryRuntimeToggles
+  currentModel: string
+  currentBaseUrl: string
+  modelLabels: Record<string, string>
+  endpointMatched: boolean
+  endpointReason: string
   lastUserText: string
   lastInjectionKey: string
   turnTools: ConversationEntry[]
@@ -97,6 +109,109 @@ function errorMessage(error: unknown) {
 
 function isMemoryProxyUrl(url: string) {
   return /\/claude-code\/|:\s*8096(\/|$)/i.test(url.trim())
+}
+
+function isEndpointActive(rt: Runtime): boolean {
+  if (!rt.configured) return false
+  const flags = effectiveFlags(rt.config, rt.toggles)
+  return !flags.matchModelEndpoint || rt.endpointMatched
+}
+
+async function safeGetSessionModel($: EngineInterface): Promise<string> {
+  try {
+    const model = await $.session.model()
+    return typeof model === 'string' ? model.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+async function safeReadModelLabels($: EngineInterface): Promise<Record<string, string>> {
+  const labels: Record<string, string> = {}
+  try {
+    const picker = await $.settings.read({ key: 'modelPicker' })
+    const options = picker && typeof picker === 'object' ? (picker as { options?: unknown }).options : undefined
+    if (Array.isArray(options)) {
+      for (const entry of options) {
+        if (!entry || typeof entry !== 'object') continue
+        const rec = entry as { model?: unknown; label?: unknown }
+        if (typeof rec.model === 'string' && typeof rec.label === 'string') {
+          const id = rec.model.trim().toLowerCase()
+          const baseId = id.replace(/\[[^\]]+\]$/, '')
+          labels[id] = rec.label.trim()
+          if (baseId !== '') labels[baseId] = rec.label.trim()
+        }
+      }
+    }
+  } catch {
+    // settings.read may be unavailable or restricted in some hosts
+  }
+  return labels
+}
+
+function lookupModelLabel(labels: Record<string, string>, modelId: string): string {
+  const clean = modelId.trim().toLowerCase()
+  if (clean === '') return ''
+  return labels[clean] ?? labels[clean.replace(/\[[^\]]+\]$/, '')] ?? ''
+}
+
+function safeInvalidateUi($: EngineInterface) {
+  try {
+    $.ui.invalidate('ui.render')
+  } catch {
+    // ignore if surface/test harness does not support invalidate
+  }
+}
+
+async function refreshEndpointContext(
+  $: EngineInterface,
+  rt: Runtime,
+  options?: { explicitModel?: string; reloadLabels?: boolean; syncIfActivated?: boolean },
+): Promise<boolean> {
+  const gen = rt.generation
+  const [baseUrlRaw, fetchedModel, labels] = await Promise.all([
+    $.env.get('ANTHROPIC_BASE_URL'),
+    options?.explicitModel !== undefined ? Promise.resolve(options.explicitModel) : safeGetSessionModel($),
+    options?.reloadLabels ? safeReadModelLabels($) : Promise.resolve(rt.modelLabels),
+  ])
+  if (gen !== rt.generation || rt.ended) return rt.endpointMatched
+
+  const baseUrl = (baseUrlRaw ?? '').trim()
+  const model = fetchedModel.trim()
+  rt.modelLabels = labels
+  rt.currentBaseUrl = baseUrl
+  rt.currentModel = model
+
+  const modelLabel = lookupModelLabel(labels, model)
+  const verdict = evaluateEndpointMatch(rt.config, rt.toggles, baseUrl, model, modelLabel)
+  const wasActive = rt.endpointMatched
+  rt.endpointMatched = verdict.matched
+  rt.endpointReason = verdict.detail
+
+  const proxyWarning = baseUrl !== '' && isMemoryProxyUrl(baseUrl)
+    ? msg(
+      rt.locale,
+      '检测到 ANTHROPIC_BASE_URL 指向 MemoryProxy，可能与插件重复注入记忆；建议移除 Proxy 或关闭本插件记忆注入。',
+      'ANTHROPIC_BASE_URL appears to point at MemoryProxy; remove Proxy or disable plugin memory injection to avoid duplicates.',
+    )
+    : ''
+
+  await update($, uiAtom, prev => ({
+    ...prev,
+    currentModel: model,
+    currentBaseUrl: baseUrl,
+    endpointMatched: verdict.matched,
+    endpointReason: verdict.detail,
+    proxyWarning,
+    ...(!verdict.matched ? { barPicker: 'none' as const, barSearch: '' } : {}),
+  }))
+
+  safeInvalidateUi($)
+
+  if (options?.syncIfActivated !== false && rt.configured && isEndpointActive(rt) && (!wasActive || rt.teams.length === 0)) {
+    void syncCatalog($, rt, false)
+  }
+  return verdict.matched
 }
 
 async function getSessionId($: EngineInterface, rt: Runtime) {
@@ -506,6 +621,9 @@ async function toggleFlagAction($: EngineInterface, rt: Runtime, key: keyof Agen
   rt.toggles = nextToggles
   await saveRuntimeToggles($, nextToggles)
   await update($, togglesAtom, () => nextToggles)
+  if (key === 'matchModelEndpoint') {
+    await refreshEndpointContext($, rt, { explicitModel: rt.currentModel, syncIfActivated: true })
+  }
 }
 
 async function toggleMemoryExpandAction($: EngineInterface, itemKey: string) {
@@ -614,6 +732,11 @@ export const register: Register = (on, options) => {
     serverDefault: null,
     bindings: null,
     toggles: {},
+    currentModel: '',
+    currentBaseUrl: '',
+    modelLabels: {},
+    endpointMatched: true,
+    endpointReason: '',
     lastUserText: '',
     lastInjectionKey: '',
     turnTools: [],
@@ -637,21 +760,37 @@ export const register: Register = (on, options) => {
     rt.bindings = null
     rt.syncInFlight = null
 
-    const [lcAll, lcMessages, lang, baseUrl, persisted] = await Promise.all([
+    const [lcAll, lcMessages, lang, baseUrlRaw, currentModel, modelLabels, persisted] = await Promise.all([
       $.env.get('LC_ALL'),
       $.env.get('LC_MESSAGES'),
       $.env.get('LANG'),
       $.env.get('ANTHROPIC_BASE_URL'),
+      safeGetSessionModel($),
+      safeReadModelLabels($),
       loadPersistedState($, rt.currentSessionId),
     ])
     if (gen !== rt.generation || rt.ended) return result
 
     const locale = resolveLocale(rt.config, lcAll || lcMessages || lang || 'en')
+    const baseUrl = (baseUrlRaw ?? '').trim()
     rt.locale = locale
     rt.toggles = persisted.toggles
+    rt.currentModel = currentModel
+    rt.currentBaseUrl = baseUrl
+    rt.modelLabels = modelLabels
     const flags = effectiveFlags(rt.config, persisted.toggles)
 
-    const proxyWarning = baseUrl && isMemoryProxyUrl(baseUrl)
+    const verdict = evaluateEndpointMatch(
+      rt.config,
+      persisted.toggles,
+      baseUrl,
+      currentModel,
+      lookupModelLabel(modelLabels, currentModel),
+    )
+    rt.endpointMatched = verdict.matched
+    rt.endpointReason = verdict.detail
+
+    const proxyWarning = baseUrl !== '' && isMemoryProxyUrl(baseUrl)
       ? msg(
         locale,
         '检测到 ANTHROPIC_BASE_URL 指向 MemoryProxy，可能与插件重复注入记忆；建议移除 Proxy 或关闭本插件记忆注入。',
@@ -673,6 +812,10 @@ export const register: Register = (on, options) => {
       ...initialUiState,
       locale,
       proxyWarning,
+      currentModel,
+      currentBaseUrl: baseUrl,
+      endpointMatched: verdict.matched,
+      endpointReason: verdict.detail,
       activeTeamId: rt.activeTeamId,
     }))
     await update($, catalogAtom, () => ({
@@ -694,12 +837,34 @@ export const register: Register = (on, options) => {
       await registerAssetTools($)
     }
 
-    if (rt.configured) {
+    if (rt.configured && isEndpointActive(rt)) {
       void syncCatalog($, rt, false)
     }
 
     return result
   })
+
+  on('classic.PostModelSwitch', async ($, e, next) => {
+    const result = await next(e)
+    if (!rt.ended) {
+      await refreshEndpointContext($, rt, {
+        explicitModel: e.to_model || '',
+        syncIfActivated: true,
+      })
+    }
+    return result
+  }).catch((_, e, next) => next(e))
+
+  on('classic.ConfigChange', async ($, e, next) => {
+    const result = await next(e)
+    if (!rt.ended) {
+      await refreshEndpointContext($, rt, {
+        reloadLabels: true,
+        syncIfActivated: true,
+      })
+    }
+    return result
+  }).catch((_, e, next) => next(e))
 
   on('session.end', async ($, e, next) => {
     rt.generation++
@@ -727,6 +892,12 @@ export const register: Register = (on, options) => {
     if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(e.origin.kind)) {
       return next(e)
     }
+    const liveModel = await safeGetSessionModel($)
+    if (liveModel !== '' && liveModel !== rt.currentModel) {
+      await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
+    }
+    if (!isEndpointActive(rt)) return next(e)
+
     const query = e.text.trim()
     if (query === '') return next(e)
 
@@ -795,7 +966,7 @@ export const register: Register = (on, options) => {
 
     const result = await next(e)
 
-    if (rt.configured && e.agentId === undefined && rt.turnTools.length < TOOL_ENTRY_LIMIT) {
+    if (rt.configured && isEndpointActive(rt) && e.agentId === undefined && rt.turnTools.length < TOOL_ENTRY_LIMIT) {
       const flags = effectiveFlags(rt.config, rt.toggles)
       if (flags.skillLearning) {
         const callId = e.tool_use_id || `tool-${rt.turnTools.length + 1}`
@@ -835,7 +1006,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (!rt.configured || e.agentId !== undefined) return result
+    if (!rt.configured || !isEndpointActive(rt) || e.agentId !== undefined) return result
 
     const userText = cleanWriteBackText(rt.lastUserText)
     const assistantText = (e.answer || '').trim()
@@ -904,12 +1075,19 @@ export const register: Register = (on, options) => {
     }
 
     if (cmd === 'status' || cmd === 'health') {
+      await refreshEndpointContext($, rt, { reloadLabels: true, syncIfActivated: false })
       await syncCatalog($, rt, false)
       const health = await runHealthCheck($, rt)
       const flags = effectiveFlags(rt.config, rt.toggles)
       const lines = [
         `Hub: ${rt.config.hubUrl} (instance=${rt.config.instanceId})`,
         `Kernel: ${kernelBaseOf(rt.config)}`,
+        `Model: ${rt.currentModel || '(unknown)'}`,
+        msg(
+          locale,
+          `端点匹配：${rt.endpointMatched ? '已启用' : '未匹配（卡片与注入已暂停）'} (${rt.endpointReason || 'ok'})`,
+          `Endpoint match: ${rt.endpointMatched ? 'active' : 'paused'} (${rt.endpointReason || 'ok'})`,
+        ),
         rt.selection
           ? msg(locale, `当前专家：${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`, `Active expert: ${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`)
           : msg(locale, '当前专家：未选择', 'Active expert: none'),
@@ -1019,6 +1197,14 @@ export const register: Register = (on, options) => {
     const flags = effectiveFlags(rt.config, toggles)
     if (!flags.showSelectorBar) return next(e)
 
+    const liveModel = await safeGetSessionModel($)
+    if (liveModel !== '' && liveModel !== rt.currentModel) {
+      await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
+    }
+    if (rt.configured && flags.matchModelEndpoint && !rt.endpointMatched) {
+      return next(e)
+    }
+
     const narrowed = e as Extract<typeof e, { surface: 'desktop' | 'terminal' }>
     return renderAbovePromptBar({
       elements: $.ui.resolve(narrowed),
@@ -1044,7 +1230,9 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
-    const [ui, catalog] = await Promise.all([read($, uiAtom), read($, catalogAtom)])
+    const [ui, catalog, toggles] = await Promise.all([read($, uiAtom), read($, catalogAtom), read($, togglesAtom)])
+    const flags = effectiveFlags(rt.config, toggles)
+    if (rt.configured && flags.matchModelEndpoint && !ui.endpointMatched) return next(e)
     const label = sessionModeLabel(catalog.selection, ui.locale)
     if (!label) return next(e)
     return next({
