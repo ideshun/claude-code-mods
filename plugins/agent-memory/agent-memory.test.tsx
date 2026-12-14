@@ -1256,3 +1256,57 @@ test('writeMinChars=0 disables minimum length filter and custom threshold is res
   const imports = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
   expect(imports.length).toBe(1)
 })
+
+test('AbovePrompt expert dropdown keeps header & search pinned and scrolls via ui.scroll and page buttons', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    extraDbAgents: [
+      { agent_id: 'a-3', name: '专家三', description: 'desc 3', owner_user_id: 'u-me' },
+      { agent_id: 'a-4', name: '专家四', description: 'desc 4', owner_user_id: 'u-me' },
+      { agent_id: 'a-5', name: '专家五', description: 'desc 5', owner_user_id: 'u-me' },
+      { agent_id: 'a-6', name: '专家六', description: 'desc 6', owner_user_id: 'u-me' },
+      { agent_id: 'a-7', name: '专家七', description: 'desc 7', owner_user_id: 'u-me' },
+    ],
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar.press({ key: 'am:agent' })
+  await h.flush()
+
+  // Initial window shows 4 items (MySQL专家, PG专家, 专家三, 专家四) + next page button.
+  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-4' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeUndefined()
+  expect(await bar.find({ key: 'am:bar-scroll-down' })).toBeDefined()
+
+  // Wheel down 1 step via ui.scroll slides window by 1 while keeping header/search pinned.
+  await $.ui.scroll({
+    component: 'AbovePrompt',
+    requestId: 'above-prompt',
+    offset: 1,
+    by: 3,
+    bodyRows: 8,
+    contentRows: 8,
+    origin: { kind: 'person' },
+  })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeUndefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-scroll-up' })).toBeDefined()
+
+  // Page down button moves forward to the end; page up moves back.
+  await bar.press({ key: 'am:bar-scroll-down' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeDefined()
+
+  await bar.press({ key: 'am:bar-scroll-up' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
+
+  await bar.unmount()
+})

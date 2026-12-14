@@ -760,7 +760,8 @@ async function confirmAttachAction($: EngineInterface, rt: Runtime) {
   rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
   if (rt.selection) {
     const sessionId = await getSessionId($, rt)
     const now = await $.clock.now()
@@ -862,14 +863,15 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, bindings: null }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
   await update($, memoryAtom, () => initialMemoryState)
 }
 
 async function openPaneAction($: EngineInterface, rt: Runtime, tab: 'experts' | 'memory' | 'diagnostics') {
   rt.barPicker = 'none'
   rt.barSearch = ''
-  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '' }))
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
   await $.ui.open({ id: PANE_ID, title: 'Agent Memory', focus: true, closeOnEscape: true })
   if (tab === 'memory') {
     const mem = await read($, memoryAtom)
@@ -1748,7 +1750,10 @@ export const register: Register = (on, options) => {
 
   on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.origin.kind === 'person' && (rt.barPicker === 'team' || rt.barPicker === 'agent')) {
-      await scrollBarListAction($, rt, e.by)
+      const wheelStep = e.by > 0 ? 1 : e.by < 0 ? -1 : 0
+      if (wheelStep !== 0) {
+        await scrollBarListAction($, rt, wheelStep)
+      }
       return {}
     }
     return next(e)

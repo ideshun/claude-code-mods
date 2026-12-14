@@ -15,7 +15,7 @@ import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 
 export const NONE_AGENT_VALUE = '__none__'
-export const BAR_LIST_WINDOW = 5
+export const BAR_LIST_WINDOW = 4
 
 export type BarActions = {
   togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none' | 'confirm'>) => Promise<void>
@@ -387,9 +387,9 @@ export function renderAbovePromptBar({
         </Box>
       )}
 
-      {/* Team Picker: full-stretch search input + scrollable full list */}
+      {/* Team Picker: pinned search input + non-overflowing windowed list */}
       {picker === 'team' && (
-        <Box marginTop="sm" flexDirection="column" gap="sm">
+        <Box marginTop="sm" flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingX="xs">
             <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
@@ -432,9 +432,9 @@ export function renderAbovePromptBar({
             borderColor="promptBorder"
             borderDimColor
             paddingX="md"
-            paddingY="sm"
+            paddingY="xs"
             flexDirection="column"
-            gap="sm"
+            gap="xs"
           >
             {visibleTeams.length === 0 ? (
               <Text dimColor size="caption">
@@ -481,8 +481,8 @@ export function renderAbovePromptBar({
                 <Text dimColor size="caption">
                   {msg(
                     locale,
-                    `第 ${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} / 共 ${filteredTeams.length} 个团队 · 滚轮滚动`,
-                    `${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} of ${filteredTeams.length} teams · scroll`,
+                    `第 ${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} / 共 ${filteredTeams.length} 个团队`,
+                    `${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} of ${filteredTeams.length} teams`,
                   )}
                 </Text>
                 <Box flexDirection="row" alignItems="center" gap="sm">
@@ -493,7 +493,7 @@ export function renderAbovePromptBar({
                       dimColor
                       onPress={() => actions.scrollList(-BAR_LIST_WINDOW)}
                     >
-                      <Text size="caption">{msg(locale, '↑ 上翻', '↑ Up')}</Text>
+                      <Text size="caption">{msg(locale, '‹ 上一页', '‹ Prev')}</Text>
                     </Button>
                   )}
                   {teamOffset < teamMaxOffset && (
@@ -503,7 +503,7 @@ export function renderAbovePromptBar({
                       dimColor
                       onPress={() => actions.scrollList(BAR_LIST_WINDOW)}
                     >
-                      <Text size="caption">{msg(locale, '↓ 下翻', '↓ Down')}</Text>
+                      <Text size="caption">{msg(locale, '下一页 ›', 'Next ›')}</Text>
                     </Button>
                   )}
                 </Box>
@@ -513,9 +513,9 @@ export function renderAbovePromptBar({
         </Box>
       )}
 
-      {/* Expert Picker: full-stretch search input + scrollable full list */}
+      {/* Expert Picker: pinned search input + non-overflowing windowed list */}
       {picker === 'agent' && (
-        <Box marginTop="sm" flexDirection="column" gap="sm">
+        <Box marginTop="sm" flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" paddingX="xs">
             <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
@@ -577,9 +577,9 @@ export function renderAbovePromptBar({
             borderColor="promptBorder"
             borderDimColor
             paddingX="md"
-            paddingY="sm"
+            paddingY="xs"
             flexDirection="column"
-            gap="sm"
+            gap="xs"
           >
             {visibleAgents.length === 0 ? (
               <Text dimColor size="caption">
@@ -640,8 +640,8 @@ export function renderAbovePromptBar({
                 <Text dimColor size="caption">
                   {msg(
                     locale,
-                    `第 ${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} / 共 ${filteredAgents.length} 个专家 · 滚轮滚动`,
-                    `${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} of ${filteredAgents.length} experts · scroll`,
+                    `第 ${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} / 共 ${filteredAgents.length} 个专家`,
+                    `${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} of ${filteredAgents.length} experts`,
                   )}
                 </Text>
                 <Box flexDirection="row" alignItems="center" gap="sm">
@@ -652,7 +652,7 @@ export function renderAbovePromptBar({
                       dimColor
                       onPress={() => actions.scrollList(-BAR_LIST_WINDOW)}
                     >
-                      <Text size="caption">{msg(locale, '↑ 上翻', '↑ Up')}</Text>
+                      <Text size="caption">{msg(locale, '‹ 上一页', '‹ Prev')}</Text>
                     </Button>
                   )}
                   {agentOffset < agentMaxOffset && (
@@ -662,7 +662,7 @@ export function renderAbovePromptBar({
                       dimColor
                       onPress={() => actions.scrollList(BAR_LIST_WINDOW)}
                     >
-                      <Text size="caption">{msg(locale, '↓ 下翻', '↓ Down')}</Text>
+                      <Text size="caption">{msg(locale, '下一页 ›', 'Next ›')}</Text>
                     </Button>
                   )}
                 </Box>
