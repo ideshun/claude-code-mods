@@ -304,11 +304,11 @@ export function renderAbovePromptBar({
         </Box>
       </Box>
 
-      {/* Team Picker: wider search input + scrollable full list */}
+      {/* Team Picker: full-stretch search input + scrollable full list */}
       {picker === 'team' && (
         <Box marginTop="xs" flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
-            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1} minWidth={42}>
+            <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
                 key="am:bar-search"
                 autoFocus
@@ -321,6 +321,8 @@ export function renderAbovePromptBar({
                   if (top) void actions.selectTeam(top.teamId)
                 }}
               />
+            </Box>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
               {barSearch !== '' && (
                 <Button
                   key="am:bar-search-clear"
@@ -331,15 +333,15 @@ export function renderAbovePromptBar({
                   <Text size="caption">{msg(locale, '清空', 'Clear')}</Text>
                 </Button>
               )}
+              <Button
+                key="am:bar-picker-close"
+                plain
+                dimColor
+                onPress={() => actions.closePicker()}
+              >
+                <Text size="caption">{msg(locale, '收起 ✕', 'Close ✕')}</Text>
+              </Button>
             </Box>
-            <Button
-              key="am:bar-picker-close"
-              plain
-              dimColor
-              onPress={() => actions.closePicker()}
-            >
-              <Text size="caption">{msg(locale, '收起 ✕', 'Close ✕')}</Text>
-            </Button>
           </Box>
 
           <Box
@@ -404,11 +406,11 @@ export function renderAbovePromptBar({
         </Box>
       )}
 
-      {/* Expert Picker: wider search input + scrollable full list */}
+      {/* Expert Picker: full-stretch search input + scrollable full list */}
       {picker === 'agent' && (
         <Box marginTop="xs" flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
-            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1} minWidth={42}>
+            <Box flexDirection="column" flexGrow={1} alignItems="stretch" minWidth="55%">
               <Input
                 key="am:bar-search"
                 autoFocus
@@ -421,6 +423,8 @@ export function renderAbovePromptBar({
                   if (top) void actions.selectAgent(top.teamId, top.agent.agentId)
                 }}
               />
+            </Box>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
               {barSearch !== '' && (
                 <Button
                   key="am:bar-search-clear"
@@ -431,8 +435,6 @@ export function renderAbovePromptBar({
                   <Text size="caption">{msg(locale, '清空', 'Clear')}</Text>
                 </Button>
               )}
-            </Box>
-            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
               {serverDefault && !activeIsServerDefault && (
                 <Button
                   key="am:bar-use-default"
