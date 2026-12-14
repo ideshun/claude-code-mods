@@ -26,6 +26,7 @@ export type AgentMemoryConfig = {
   enableTools: boolean
   respectBindings: boolean
   writeMemory: boolean
+  writeMinChars: number
   writeAssistant: boolean
   skillLearning: boolean
   showSelectorBar: boolean
@@ -51,6 +52,8 @@ const normalizeServiceUrl = (value: unknown) => {
 }
 
 const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
+  if (value === undefined || value === null) return fallback
+  if (typeof value === 'string' && value.trim() === '') return fallback
   const raw = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value.trim()) : Number(value)
   if (!Number.isFinite(raw)) return fallback
   return Math.max(min, Math.min(max, Math.round(raw)))
@@ -99,6 +102,7 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     enableTools: options.enableTools !== false,
     respectBindings: options.respectBindings !== false,
     writeMemory: options.writeMemory !== false,
+    writeMinChars: clampInt(options.writeMinChars, 5, 0, 500),
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
     showSelectorBar: options.showSelectorBar !== false,

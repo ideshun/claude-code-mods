@@ -660,6 +660,11 @@ export function renderAgentMemoryPane({
         <Text dimColor size="caption">{`User Key: ${config.userKey ? keyHintOf(config.userKey) : '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Model: ${ui.currentModel || '(未知 / unknown)'}`}</Text>
         <Text dimColor size="caption">{`ANTHROPIC_BASE_URL: ${ui.currentBaseUrl || '(未设置 / unset)'}`}</Text>
+        <Text dimColor size="caption">
+          {config.writeMinChars === 0
+            ? msg(locale, '写回最短字数阈值：0（不限制）', 'Write-back min chars: 0 (no limit)')
+            : msg(locale, `写回最短字数阈值：${config.writeMinChars} 字`, `Write-back min chars: ${config.writeMinChars}`)}
+        </Text>
         <Text color={ui.endpointActive ? 'success' : 'warning'} size="caption" wrap="wrap">
           {ui.endpointActive
             ? msg(locale, '模型状态：已启用（默认显示，黑名单内的模型才隐藏）', 'Model status: active (shown by default unless blacklisted)')

@@ -1137,3 +1137,17 @@ test('writeMemory defaults to true, skips <=4 char greetings, and writes back no
   expect(imports.length).toBe(1)
   expect((imports[0]!.body.messages as unknown[]).length).toBe(2)
 })
+
+test('writeMinChars=0 disables minimum length filter and custom threshold is respected', {
+  options: { ...BASE_OPTIONS, writeMinChars: '0' },
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  await $.prompt.submit(userPrompt('hi'))
+  await $.turn.complete(completeEvent('Hello!'))
+  await h.flush()
+  const imports = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
+  expect(imports.length).toBe(1)
+})

@@ -1371,13 +1371,14 @@ export const register: Register = (on, options) => {
     const gen = rt.generation
 
     if (flags.writeMemory) {
-      if (userText.length < 5) {
+      const minChars = rt.config.writeMinChars
+      if (minChars > 0 && userText.length < minChars) {
         const now = await $.clock.now()
         await update($, activityAtom, prev => ({
           ...prev,
           write: { at: now, ok: false, skipped: 'too-short', chars: userText.length },
         }))
-      } else {
+      } else if (userText.length > 0) {
         void writeTurnMemory($, rt, selection, sessionId, userText, assistantText, gen)
       }
     }
