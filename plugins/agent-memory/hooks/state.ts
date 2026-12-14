@@ -12,6 +12,7 @@ import type {
 const SELECTIONS_LIMIT = 200
 
 const STORE_SELECTIONS = 'selections-v1'
+const STORE_WORKSPACE_SELECTIONS = 'workspace-selections-v1'
 const STORE_LAST_SELECTION = 'last-selection-v1'
 const STORE_CLEARED_SESSIONS = 'cleared-sessions-v1'
 const STORE_TOGGLES = 'toggles-v1'
@@ -85,6 +86,16 @@ async function readSelectionsMap($: StoreHost): Promise<Record<string, AgentMemo
   return result
 }
 
+async function readWorkspaceSelectionsMap($: StoreHost): Promise<Record<string, AgentMemorySelection>> {
+  const raw = await $.store.get(STORE_WORKSPACE_SELECTIONS)
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, AgentMemorySelection> = {}
+  for (const [workspaceKey, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (workspaceKey !== '' && isSelection(entry)) result[workspaceKey] = entry
+  }
+  return result
+}
+
 async function readClearedList($: StoreHost): Promise<string[]> {
   const raw = await $.store.get(STORE_CLEARED_SESSIONS)
   if (!Array.isArray(raw)) return []
@@ -97,6 +108,8 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   const record = raw as Record<string, unknown>
   const out: AgentMemoryRuntimeToggles = {}
   if (typeof record.useServerDefault === 'boolean') out.useServerDefault = record.useServerDefault
+  if (typeof record.projectAutoMatch === 'boolean') out.projectAutoMatch = record.projectAutoMatch
+  if (typeof record.pickOnFirstTurn === 'boolean') out.pickOnFirstTurn = record.pickOnFirstTurn
   if (typeof record.requireMatchingBaseUrl === 'boolean') out.requireMatchingBaseUrl = record.requireMatchingBaseUrl
   if (typeof record.injectMemory === 'boolean') out.injectMemory = record.injectMemory
   if (typeof record.writeMemory === 'boolean') out.writeMemory = record.writeMemory
@@ -113,15 +126,21 @@ async function readIgnoredModels($: StoreHost): Promise<string[]> {
 
 export type PersistedSnapshot = {
   sessionSelection: AgentMemorySelection | null
+  workspaceSelection: AgentMemorySelection | null
   lastSelection: AgentMemorySelection | null
   isCleared: boolean
   toggles: AgentMemoryRuntimeToggles
   ignoredModels: string[]
 }
 
-export async function loadPersistedState($: StoreHost, sessionId: string): Promise<PersistedSnapshot> {
-  const [map, rawLast, cleared, toggles, ignoredModels] = await Promise.all([
+export async function loadPersistedState(
+  $: StoreHost,
+  sessionId: string,
+  workspaceKey = '',
+): Promise<PersistedSnapshot> {
+  const [map, workspaceMap, rawLast, cleared, toggles, ignoredModels] = await Promise.all([
     readSelectionsMap($),
+    readWorkspaceSelectionsMap($),
     $.store.get(STORE_LAST_SELECTION),
     readClearedList($),
     readToggles($),
@@ -129,6 +148,7 @@ export async function loadPersistedState($: StoreHost, sessionId: string): Promi
   ])
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
+    workspaceSelection: workspaceKey ? (workspaceMap[workspaceKey] ?? null) : null,
     lastSelection: isSelection(rawLast) ? rawLast : null,
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,
@@ -141,7 +161,7 @@ export async function saveSessionSelection(
   sessionId: string,
   selection: AgentMemorySelection,
   now: number,
-  options?: { updateLastLocal?: boolean },
+  options?: { updateLastLocal?: boolean; workspaceKey?: string },
 ): Promise<AgentMemorySelection> {
   const stamped: AgentMemorySelection = { ...selection, updatedAt: now }
   const map = await readSelectionsMap($)
@@ -158,6 +178,17 @@ export async function saveSessionSelection(
   }
   if (options?.updateLastLocal !== false) {
     await $.store.set(STORE_LAST_SELECTION, stamped)
+    const wsKey = (options?.workspaceKey ?? '').trim()
+    if (wsKey !== '') {
+      const wsMap = await readWorkspaceSelectionsMap($)
+      delete wsMap[wsKey]
+      wsMap[wsKey] = stamped
+      const wsKeys = Object.keys(wsMap)
+      if (wsKeys.length > SELECTIONS_LIMIT) {
+        for (const stale of wsKeys.slice(0, wsKeys.length - SELECTIONS_LIMIT)) delete wsMap[stale]
+      }
+      await $.store.set(STORE_WORKSPACE_SELECTIONS, wsMap)
+    }
   }
   return stamped
 }

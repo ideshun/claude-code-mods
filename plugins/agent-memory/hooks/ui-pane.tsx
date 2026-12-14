@@ -712,6 +712,18 @@ export function renderAgentMemoryPane({
           'Require ANTHROPIC_BASE_URL domain match in direct mode (blacklist applies behind local gateways)',
         )}
         {toggleButton(
+          'projectAutoMatch',
+          flags.projectAutoMatch,
+          '按当前项目目录自动记忆并匹配对应专家（未命中再回退默认专家）',
+          'Auto-remember & match expert by current project directory',
+        )}
+        {toggleButton(
+          'pickOnFirstTurn',
+          flags.pickOnFirstTurn,
+          '新会话首轮发送前先弹出选人卡片（自动保留草稿、不耗模型调用）',
+          'Open expert picker before first turn sends (keeps draft, 0 tokens)',
+        )}
+        {toggleButton(
           'useServerDefault',
           flags.useServerDefault,
           '新会话自动使用 Agent Memory 默认专家（关闭则优先沿用本地上次选择）',

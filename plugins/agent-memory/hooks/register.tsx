@@ -18,6 +18,7 @@ import {
   createApiContext,
   findFirstOwnedAgent,
   findOwnedAgent,
+  findOwnedAgentByProject,
   getAgentBindings,
   getIdentity,
   getUserSessionDefault,
@@ -90,6 +91,9 @@ type Runtime = {
   ended: boolean
   locale: 'zh' | 'en'
   currentSessionId: string
+  workspaceKey: string
+  projectName: string
+  firstTurnConfirmed: boolean
   activeTeamId: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
@@ -130,6 +134,32 @@ async function safeGetSessionModel($: EngineInterface): Promise<string> {
     return typeof model === 'string' ? model.trim() : ''
   } catch {
     return ''
+  }
+}
+
+async function safeGetWorkspacePath($: EngineInterface, fallbackCwd: string): Promise<string> {
+  try {
+    const root = await $.session.root()
+    if (typeof root === 'string' && root.trim() !== '') return root.trim()
+  } catch {
+    // fallback to session.start e.cwd
+  }
+  return fallbackCwd.trim()
+}
+
+function normalizeWorkspacePath(rawPath: string): { key: string; name: string } {
+  const clean = rawPath.trim().replace(/[\\/]+$/, '')
+  if (clean === '' || clean === '/' || /^[a-zA-Z]:$/.test(clean)) return { key: '', name: '' }
+  const parts = clean.split(/[\\/]/).filter(Boolean)
+  const name = parts[parts.length - 1] ?? ''
+  return { key: clean, name }
+}
+
+async function safeFillPrompt($: EngineInterface, text: string): Promise<void> {
+  try {
+    await $.prompt.fill({ text, mode: 'replace' })
+  } catch {
+    // ignore if surface/test harness does not support prompt.fill
   }
 }
 
@@ -273,12 +303,16 @@ async function applySelection(
   const now = await $.clock.now()
   const persist = options?.persist !== false
   const stamped = persist
-    ? await saveSessionSelection($, sessionId, selection, now, { updateLastLocal: options?.updateLastLocal })
+    ? await saveSessionSelection($, sessionId, selection, now, {
+      updateLastLocal: options?.updateLastLocal,
+      workspaceKey: rt.workspaceKey,
+    })
     : selection
   if (gen !== rt.generation || rt.ended) return stamped
   rt.selection = stamped
   rt.bindings = null
   rt.activeTeamId = stamped.teamId
+  rt.firstTurnConfirmed = true
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
@@ -337,7 +371,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       const sessionId = await getSessionId($, rt)
       const [me, persisted] = await Promise.all([
         getIdentity($, rt.api, force),
-        loadPersistedState($, sessionId),
+        loadPersistedState($, sessionId, rt.workspaceKey),
       ])
       if (gen !== rt.generation || rt.ended) return
       const teams = await listTeams($, rt.api, force)
@@ -351,36 +385,43 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
 
       if (!selection && !persisted.isCleared) {
         let pickedAutomatically = false
-        if (flags.useServerDefault) {
-          // Enabled: always prefer Agent Memory server default for new sessions.
-          selection = serverDefaultToSelection(serverDefault)
-          if (!selection && rt.config.defaultAgentId !== '') {
-            selection = await findOwnedAgent($, rt.api, rt.config.defaultAgentId)
+        // 1. Project-directory binding & auto-matching (remembers per-repo pick, or matches repo name).
+        if (flags.projectAutoMatch) {
+          selection = await resolveLocalCandidate($, rt, persisted.workspaceSelection, teams, force)
+          if (!selection && rt.projectName !== '') {
+            selection = await findOwnedAgentByProject($, rt.api, teams, rt.projectName, force)
           }
-          if (!selection) {
-            selection = await resolveLocalCandidate($, rt, persisted.lastSelection, teams, force)
-          }
-          if (!selection && rt.config.autoSelectExpert) {
-            selection = await findFirstOwnedAgent($, rt.api)
-          }
-          pickedAutomatically = selection !== null
-        } else {
-          // Disabled: prefer last locally chosen expert; if never chosen locally, fall back to server default.
-          selection = await resolveLocalCandidate($, rt, persisted.lastSelection, teams, force)
-          if (!selection) {
-            selection = serverDefaultToSelection(serverDefault)
-          }
-          if (!selection && rt.config.defaultAgentId !== '') {
-            selection = await findOwnedAgent($, rt.api, rt.config.defaultAgentId)
-          }
-          if (!selection && rt.config.autoSelectExpert) {
-            selection = await findFirstOwnedAgent($, rt.api)
-          }
-          pickedAutomatically = selection !== null
         }
+        // 2. Fallback to server default / global local history according to useServerDefault toggle.
+        if (!selection) {
+          if (flags.useServerDefault) {
+            selection = serverDefaultToSelection(serverDefault)
+            if (!selection && rt.config.defaultAgentId !== '') {
+              selection = await findOwnedAgent($, rt.api, rt.config.defaultAgentId)
+            }
+            if (!selection) {
+              selection = await resolveLocalCandidate($, rt, persisted.lastSelection, teams, force)
+            }
+            if (!selection && rt.config.autoSelectExpert) {
+              selection = await findFirstOwnedAgent($, rt.api)
+            }
+          } else {
+            selection = await resolveLocalCandidate($, rt, persisted.lastSelection, teams, force)
+            if (!selection) {
+              selection = serverDefaultToSelection(serverDefault)
+            }
+            if (!selection && rt.config.defaultAgentId !== '') {
+              selection = await findOwnedAgent($, rt.api, rt.config.defaultAgentId)
+            }
+            if (!selection && rt.config.autoSelectExpert) {
+              selection = await findFirstOwnedAgent($, rt.api)
+            }
+          }
+        }
+        pickedAutomatically = selection !== null
         if (selection && pickedAutomatically && gen === rt.generation && !rt.ended) {
           const now = await $.clock.now()
-          // Persist for this session only; keep `last-selection-v1` strictly for explicit user choices.
+          // Persist for this session only; keep `last-selection-v1` & `workspace-selections-v1` for explicit user choices.
           selection = await saveSessionSelection($, sessionId, selection, now, { updateLastLocal: false })
         }
       }
@@ -569,6 +610,7 @@ async function toggleBarPickerAction(
 }
 
 async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
+  rt.firstTurnConfirmed = true
   rt.barPicker = 'none'
   rt.barSearch = ''
   await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
@@ -616,6 +658,7 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   await clearSessionSelection($, sessionId)
   rt.selection = null
   rt.bindings = null
+  rt.firstTurnConfirmed = true
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.lastInjectionKey = ''
@@ -767,6 +810,9 @@ export const register: Register = (on, options) => {
     ended: false,
     locale: 'zh',
     currentSessionId: '',
+    workspaceKey: '',
+    projectName: '',
+    firstTurnConfirmed: false,
     activeTeamId: '',
     barPicker: 'none',
     barSearch: '',
@@ -796,6 +842,11 @@ export const register: Register = (on, options) => {
     const gen = ++rt.generation
     rt.ended = false
     rt.currentSessionId = await $.session.id()
+    const wsPath = await safeGetWorkspacePath($, e.cwd || '')
+    const wsInfo = normalizeWorkspacePath(wsPath)
+    rt.workspaceKey = wsInfo.key
+    rt.projectName = wsInfo.name
+    rt.firstTurnConfirmed = false
     rt.barPicker = 'none'
     rt.barSearch = ''
     rt.lastUserText = ''
@@ -814,7 +865,7 @@ export const register: Register = (on, options) => {
       $.env.get('ANTHROPIC_BASE_URL'),
       safeGetSessionModel($),
       safeReadModelLabels($),
-      loadPersistedState($, rt.currentSessionId),
+      loadPersistedState($, rt.currentSessionId, rt.workspaceKey),
     ])
     if (gen !== rt.generation || rt.ended) return result
 
@@ -847,11 +898,15 @@ export const register: Register = (on, options) => {
       )
       : ''
 
-    // Only hydrate local lastSelection immediately when useServerDefault is OFF.
-    // When useServerDefault is ON, wait for syncCatalog to query Agent Memory's server default first.
+    // Hydrate session selection immediately; if fresh session, hydrate per-project pick or local last pick.
     const immediateSelection =
       persisted.sessionSelection ??
+      (!persisted.isCleared && flags.projectAutoMatch ? persisted.workspaceSelection : null) ??
       (!persisted.isCleared && !flags.useServerDefault ? persisted.lastSelection : null)
+
+    if (persisted.sessionSelection || persisted.isCleared) {
+      rt.firstTurnConfirmed = true
+    }
 
     rt.selection = immediateSelection
     rt.activeTeamId = immediateSelection?.teamId ?? ''
@@ -920,6 +975,9 @@ export const register: Register = (on, options) => {
     rt.generation++
     rt.ended = true
     rt.currentSessionId = ''
+    rt.workspaceKey = ''
+    rt.projectName = ''
+    rt.firstTurnConfirmed = false
     rt.activeTeamId = ''
     rt.barPicker = 'none'
     rt.barSearch = ''
@@ -953,10 +1011,30 @@ export const register: Register = (on, options) => {
     const query = e.text.trim()
     if (query === '') return next(e)
 
+    const flags = effectiveFlags(rt.config, rt.toggles)
+
+    // Optional first-turn pause: open the searchable selector bar above the prompt and restore draft without spending tokens.
+    if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) {
+      await ensureSelection($, rt)
+      rt.firstTurnConfirmed = true
+      rt.barPicker = 'agent'
+      rt.barSearch = ''
+      await update($, uiAtom, prev => ({ ...prev, barPicker: 'agent' as const, barSearch: '' }))
+      safeInvalidateUi($)
+      await safeFillPrompt($, e.text)
+      return {
+        drop: msg(
+          rt.locale,
+          '请先在上方确认或切换团队与专家，再按一次回车发送（输入内容已保留，未消耗模型调用）。',
+          'Confirm or switch your team & expert above, then press Enter again to send (draft restored, no model tokens spent).',
+        ),
+      }
+    }
+
+    rt.firstTurnConfirmed = true
     rt.lastUserText = query
     rt.turnTools = []
 
-    const flags = effectiveFlags(rt.config, rt.toggles)
     if (!flags.injectMemory) return next(e)
 
     const selection = await ensureSelection($, rt)

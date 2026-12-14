@@ -16,6 +16,8 @@ export type AgentMemoryConfig = {
   kernelUrl: string
   defaultAgentId: string
   useServerDefault: boolean
+  projectAutoMatch: boolean
+  pickOnFirstTurn: boolean
   autoSelectExpert: boolean
   injectMemory: boolean
   layers: AgentMemoryLayer[]
@@ -87,6 +89,8 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     kernelUrl: normalizeServiceUrl(options.kernelUrl),
     defaultAgentId: String(options.defaultAgentId ?? '').trim(),
     useServerDefault: options.useServerDefault !== false,
+    projectAutoMatch: options.projectAutoMatch !== false,
+    pickOnFirstTurn: options.pickOnFirstTurn === true,
     autoSelectExpert: options.autoSelectExpert !== false,
     injectMemory: options.injectMemory !== false,
     layers: parseLayers(options.layers),
@@ -133,6 +137,8 @@ export const resolveLocale = (config: AgentMemoryConfig, envLocale: string): 'zh
 
 export const effectiveFlags = (config: AgentMemoryConfig, toggles: AgentMemoryRuntimeToggles) => ({
   useServerDefault: toggles.useServerDefault ?? config.useServerDefault,
+  projectAutoMatch: toggles.projectAutoMatch ?? config.projectAutoMatch,
+  pickOnFirstTurn: toggles.pickOnFirstTurn ?? config.pickOnFirstTurn,
   requireMatchingBaseUrl: toggles.requireMatchingBaseUrl ?? config.requireMatchingBaseUrl,
   injectMemory: toggles.injectMemory ?? config.injectMemory,
   writeMemory: toggles.writeMemory ?? config.writeMemory,

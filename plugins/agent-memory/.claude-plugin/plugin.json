@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.1.9",
+  "version": "0.2.0",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {
@@ -51,8 +51,20 @@
     "useServerDefault": {
       "type": "boolean",
       "title": "Use Agent Memory default expert",
-      "description": "When enabled, every new session automatically switches to the default Team/Agent configured in Agent Memory. When disabled, uses the last locally selected expert (falling back to the Agent Memory default if never chosen locally).",
+      "description": "When enabled, every new session automatically switches to the default Team/Agent configured in Agent Memory (unless matched by project directory). When disabled, uses the last locally selected expert (falling back to the Agent Memory default if never chosen locally).",
       "default": true
+    },
+    "projectAutoMatch": {
+      "type": "boolean",
+      "title": "Auto-bind & match expert per project directory",
+      "description": "Remember the last chosen expert per workspace directory, and on first visit automatically match the directory name against your owned experts' names & descriptions before falling back to the default expert.",
+      "default": true
+    },
+    "pickOnFirstTurn": {
+      "type": "boolean",
+      "title": "Open expert picker before first turn sends",
+      "description": "When enabled on a brand-new session, submitting your first prompt opens the searchable Team/Expert dropdown and restores your draft into the input box (no model tokens spent) so you can confirm or switch expert before sending.",
+      "default": false
     },
     "autoSelectExpert": {
       "type": "boolean",

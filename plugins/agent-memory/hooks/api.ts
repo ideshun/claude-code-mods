@@ -383,6 +383,60 @@ export async function findFirstOwnedAgent($: ApiHost, api: AgentMemoryApiContext
   return null
 }
 
+const GENERIC_PROJECT_NAMES = new Set([
+  'home', 'users', 'user', 'desktop', 'documents', 'downloads',
+  'tmp', 'temp', 'work', 'project', 'projects', 'code', 'dev',
+  'src', 'app', 'workspace', 'repos', 'git', 'root', 'var', 'opt',
+])
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function projectMatchScore(projectName: string, agent: AgentMemoryAgent): number | null {
+  const proj = projectName.trim().toLowerCase()
+  if (proj.length < 3 || GENERIC_PROJECT_NAMES.has(proj)) return null
+  const name = agent.name.trim().toLowerCase()
+  const desc = agent.description.trim().toLowerCase()
+  if (name === proj) return 0
+  const boundaryRe = new RegExp(`(?:^|[^a-z0-9_-])${escapeRegExp(proj)}(?:$|[^a-z0-9_-])`, 'i')
+  if (boundaryRe.test(name)) return 1
+  if (boundaryRe.test(desc)) return 2
+  if (proj.length >= 6 && (name.includes(proj) || desc.includes(proj))) return 3
+  return null
+}
+
+export async function findOwnedAgentByProject(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  teams: readonly AgentMemoryTeam[],
+  projectName: string,
+  force = false,
+): Promise<AgentMemorySelection | null> {
+  const clean = projectName.trim().toLowerCase()
+  if (clean.length < 3 || GENERIC_PROJECT_NAMES.has(clean)) return null
+  let best: { rank: number; selection: AgentMemorySelection } | null = null
+  for (const team of teams) {
+    const agents = await listAgents($, api, team.teamId, force)
+    for (const agent of agents) {
+      if (!agent.owned) continue
+      const rank = projectMatchScore(clean, agent)
+      if (rank === null) continue
+      if (!best || rank < best.rank) {
+        best = {
+          rank,
+          selection: {
+            teamId: team.teamId,
+            teamName: team.name,
+            agentId: agent.agentId,
+            agentName: agent.name,
+          },
+        }
+        if (rank === 0) return best.selection
+      }
+    }
+  }
+  return best?.selection ?? null
+}
+
 export async function getBlockInfo(
   $: ApiHost,
   api: AgentMemoryApiContext,

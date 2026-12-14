@@ -91,9 +91,15 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   const registeredTools: string[] = []
   const registeredCommands: string[] = []
   const openedPanes: string[] = []
+  const filledPrompts: string[] = []
   let lastSubmittedContext: readonly string[] | undefined
 
   on('session.id', () => ({ value: cfg.sessionId ? cfg.sessionId() : 'sess-1' }))
+  on('session.root', () => ({ value: '' }))
+  on('prompt.fill', (_, e) => {
+    filledPrompts.push(e.text)
+    return { isFilled: true, text: e.text }
+  })
   on('session.model', () => ({ value: cfg.model ? cfg.model() : 'memory-deepseek/deepseek-flash[1m]' }))
   on('settings.read', () => ({
     value: {
@@ -316,6 +322,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
     registeredTools,
     registeredCommands,
     openedPanes,
+    filledPrompts,
     getLastContext: () => lastSubmittedContext,
     flush,
   }
@@ -869,4 +876,74 @@ test('AbovePrompt renders full scrollable expert list without pagination and pre
   const longRow = await bar.find({ key: 'am:bar-agent:t-db:a-3' })
   expect(longRow?.text).toContain('fe-cisdigital-cap-audit-center2')
   await bar.unmount()
+})
+
+test('projectAutoMatch matches expert by workspace directory name and remembers per-project manual picks', {
+  options: { ...BASE_OPTIONS, useServerDefault: true, projectAutoMatch: true },
+}, async ($, on) => {
+  let sid = 'proj-sess-1'
+  const h = setupHarness(on, {
+    sessionId: () => sid,
+    serverDefault: { team_id: 't-fe', agent_id: 'a-react', task_id: 'default' },
+    extraDbAgents: [
+      { agent_id: 'a-rbac', name: 'rbac 前端专家', description: '负责 fe-cisdigital-base-rbac（用户、权限）仓库开发', owner_user_id: 'u-me' },
+      { agent_id: 'a-minmetals', name: 'minmetals-ui', description: '七包组件库开发', owner_user_id: 'u-me' },
+    ],
+  })
+
+  // 1) Opening a new session in fe-cisdigital-base-rbac automatically picks rbac 前端专家 (even over server default).
+  await $.session.start({ cwd: '/Users/dev/Code/fe-cisdigital-base-rbac', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  const rbacStatus = await $.command.run(expertCmd('status'))
+  expect(rbacStatus.text).toContain('数据库团队 / rbac 前端专家')
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+
+  // 2) Opening a new session in minmetals-ui exact-matches minmetals-ui.
+  sid = 'proj-sess-2'
+  await $.session.start({ cwd: '/Users/dev/Code/minmetals-ui', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  const uiStatus = await $.command.run(expertCmd('status'))
+  expect(uiStatus.text).toContain('数据库团队 / minmetals-ui')
+
+  // 3) Manually switch to PG专家 inside minmetals-ui; next new session in minmetals-ui remembers PG专家!
+  await $.command.run(expertCmd('use PG专家'))
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'proj-sess-3'
+  await $.session.start({ cwd: '/Users/dev/Code/minmetals-ui', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  const rememberedStatus = await $.command.run(expertCmd('status'))
+  expect(rememberedStatus.text).toContain('数据库团队 / PG专家')
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+
+  // 4) Opening a generic Work folder falls back cleanly to Agent Memory server default (React专家).
+  sid = 'proj-sess-4'
+  await $.session.start({ cwd: '/Users/dev/Work', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  const workStatus = await $.command.run(expertCmd('status'))
+  expect(workStatus.text).toContain('前端团队 / React专家')
+})
+
+test('pickOnFirstTurn pauses first prompt, opens AbovePrompt expert dropdown, restores draft, and sends cleanly on retry', {
+  options: { ...BASE_OPTIONS, pickOnFirstTurn: true },
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // First turn: dropped without sending to model, draft restored via $.prompt.fill, bar picker opened on agent.
+  const firstRes = await $.prompt.submit(userPrompt('帮我排查线上缓存穿透问题'))
+  expect('drop' in firstRes && firstRes.drop).toBeTruthy()
+  expect(h.filledPrompts).toContain('帮我排查线上缓存穿透问题')
+  expect(h.getLastContext()).toBeUndefined()
+
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+  await bar.press({ key: 'am:bar-agent:t-db:a-pg' })
+  await h.flush()
+  await bar.unmount()
+
+  // Second submit: sends normally with the chosen PG专家's memory context!
+  const secondRes = await $.prompt.submit(userPrompt('帮我排查线上缓存穿透问题'))
+  expect('text' in secondRes && secondRes.text).toBe('帮我排查线上缓存穿透问题')
+  expect(h.getLastContext()?.join('\n')).toContain('expert="PG专家"')
 })

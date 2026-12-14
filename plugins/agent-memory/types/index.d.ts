@@ -123,6 +123,8 @@ export type AgentMemoryBrowseState = {
 
 export type AgentMemoryRuntimeToggles = {
   useServerDefault?: boolean
+  projectAutoMatch?: boolean
+  pickOnFirstTurn?: boolean
   requireMatchingBaseUrl?: boolean
   injectMemory?: boolean
   writeMemory?: boolean
