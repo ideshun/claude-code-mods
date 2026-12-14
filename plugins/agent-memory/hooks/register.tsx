@@ -63,6 +63,9 @@ import {
 import { executeAssetTool, FULL_TOOL_NAMES, registerAssetTools } from './tools'
 import type { ToolScope } from './tools'
 import {
+  BAR_LIST_WINDOW,
+  filterAgents,
+  filterTeams,
   renderAbovePromptBar,
   sessionModeLabel,
   supportsAbovePrompt,
@@ -108,6 +111,7 @@ type Runtime = {
   activeTeamId: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
+  barScrollOffset: number
   teams: AgentMemoryTeam[]
   agentsByTeam: Record<string, AgentMemoryAgent[]>
   selection: AgentMemorySelection | null
@@ -357,6 +361,7 @@ async function applySelection(
   rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
+  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
@@ -669,11 +674,12 @@ async function selectTeamAction(
   if (nextBarPicker !== undefined) {
     rt.barPicker = nextBarPicker
     rt.barSearch = ''
+    rt.barScrollOffset = 0
   }
   await update($, uiAtom, prev => ({
     ...prev,
     activeTeamId: teamId,
-    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '' } : {}),
+    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '', barScrollOffset: 0 } : {}),
     error: '',
   }))
   try {
@@ -693,10 +699,12 @@ async function toggleBarPickerAction(
   const nextPicker: AgentMemoryBarPicker = prevUi.barPicker === picker ? 'none' : picker
   rt.barPicker = nextPicker
   rt.barSearch = ''
+  rt.barScrollOffset = 0
   await update($, uiAtom, prev => ({
     ...prev,
     barPicker: nextPicker,
     barSearch: '',
+    barScrollOffset: 0,
   }))
   if (nextPicker === 'agent' && rt.activeTeamId !== '' && !(rt.agentsByTeam[rt.activeTeamId]?.length)) {
     try {
@@ -734,12 +742,14 @@ async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
   rt.firstTurnConfirmed = true
   rt.barPicker = 'none'
   rt.barSearch = ''
+  rt.barScrollOffset = 0
   rt.pendingPrompt = ''
   rt.pendingPromptAutoSend = false
   await update($, uiAtom, prev => ({
     ...prev,
     barPicker: 'none' as const,
     barSearch: '',
+    barScrollOffset: 0,
     pendingPrompt: '',
     pendingPromptAutoSend: false,
   }))
@@ -766,7 +776,38 @@ async function skipAttachAction($: EngineInterface, rt: Runtime) {
 
 async function setBarSearchAction($: EngineInterface, rt: Runtime, query: string) {
   rt.barSearch = query
-  await update($, uiAtom, prev => ({ ...prev, barSearch: query }))
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, barSearch: query, barScrollOffset: 0 }))
+}
+
+function barPickerTotalCount(rt: Runtime): number {
+  if (rt.barPicker === 'team') {
+    return filterTeams(rt.teams, rt.barSearch).length
+  }
+  if (rt.barPicker === 'agent') {
+    const activeTeamId = rt.activeTeamId || rt.selection?.teamId || rt.teams[0]?.teamId || ''
+    return filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, rt.barSearch).length
+  }
+  return 0
+}
+
+async function scrollBarListAction($: EngineInterface, rt: Runtime, delta: number) {
+  if (rt.barPicker !== 'team' && rt.barPicker !== 'agent') return
+  const total = barPickerTotalCount(rt)
+  const maxOffset = Math.max(0, total - BAR_LIST_WINDOW)
+  if (maxOffset === 0) {
+    if (rt.barScrollOffset !== 0) {
+      rt.barScrollOffset = 0
+      await update($, uiAtom, prev => ({ ...prev, barScrollOffset: 0 }))
+    }
+    return
+  }
+  const step = delta > 0 ? Math.max(1, Math.round(delta)) : delta < 0 ? Math.min(-1, Math.round(delta)) : 0
+  if (step === 0) return
+  const nextOffset = Math.max(0, Math.min(maxOffset, rt.barScrollOffset + step))
+  if (nextOffset === rt.barScrollOffset) return
+  rt.barScrollOffset = nextOffset
+  await update($, uiAtom, prev => ({ ...prev, barScrollOffset: nextOffset }))
 }
 
 async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string, agentId: string) {
@@ -816,6 +857,7 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.sessionSkipped = true
   rt.barPicker = 'none'
   rt.barSearch = ''
+  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
@@ -1000,6 +1042,7 @@ export const register: Register = (on, options) => {
     activeTeamId: '',
     barPicker: 'none',
     barSearch: '',
+    barScrollOffset: 0,
     teams: [],
     agentsByTeam: {},
     selection: null,
@@ -1040,6 +1083,7 @@ export const register: Register = (on, options) => {
     rt.pendingPromptAutoSend = false
     rt.barPicker = 'none'
     rt.barSearch = ''
+    rt.barScrollOffset = 0
     rt.lastUserText = ''
     rt.lastInjectionKey = ''
     rt.composeObserved = false
@@ -1702,6 +1746,14 @@ export const register: Register = (on, options) => {
 
   // ── UI rendering hooks: AbovePrompt, SessionMode, Pane ───────────────────
 
+  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.origin.kind === 'person' && (rt.barPicker === 'team' || rt.barPicker === 'agent')) {
+      await scrollBarListAction($, rt, e.by)
+      return {}
+    }
+    return next(e)
+  }).catch((_, e, next) => next(e))
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || !supportsAbovePrompt(e.surface)) return next(e)
     const [ui, catalog, health, activity, toggles] = await Promise.all([
@@ -1746,6 +1798,7 @@ export const register: Register = (on, options) => {
         confirmAndSend: () => confirmAttachAction($, rt),
         skipAndSend: () => skipAttachAction($, rt),
         setBarSearch: query => setBarSearchAction($, rt, query),
+        scrollList: delta => scrollBarListAction($, rt, delta),
         selectTeam: teamId => selectTeamAction($, rt, teamId, 'agent'),
         selectAgent: (teamId, agentId) => selectAgentAction($, rt, teamId, agentId),
         useServerDefaultNow: () => useServerDefaultAction($, rt),

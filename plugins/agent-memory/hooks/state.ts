@@ -24,6 +24,7 @@ export const initialUiState: AgentMemoryUiState = {
   search: '',
   barPicker: 'none',
   barSearch: '',
+  barScrollOffset: 0,
   pendingPrompt: '',
   pendingPromptAutoSend: false,
   currentModel: '',

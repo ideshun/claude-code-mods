@@ -15,7 +15,7 @@ import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 
 export const NONE_AGENT_VALUE = '__none__'
-const MAX_RENDERED_ITEMS = 50
+export const BAR_LIST_WINDOW = 5
 
 export type BarActions = {
   togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none' | 'confirm'>) => Promise<void>
@@ -23,6 +23,7 @@ export type BarActions = {
   confirmAndSend: () => Promise<void>
   skipAndSend: () => Promise<void>
   setBarSearch: (query: string) => Promise<void>
+  scrollList: (delta: number) => Promise<void>
   selectTeam: (teamId: string) => Promise<void>
   selectAgent: (teamId: string, agentId: string) => Promise<void>
   useServerDefaultNow: () => Promise<void>
@@ -217,8 +218,13 @@ export function renderAbovePromptBar({
 
   const filteredTeams = picker === 'team' ? filterTeams(catalog.teams, barSearch) : []
   const filteredAgents = picker === 'agent' ? filterAgents(catalog, activeTeamId, barSearch) : []
-  const visibleTeams = filteredTeams.slice(0, MAX_RENDERED_ITEMS)
-  const visibleAgents = filteredAgents.slice(0, MAX_RENDERED_ITEMS)
+  const rawOffset = Math.max(0, Math.floor(ui.barScrollOffset ?? 0))
+  const teamMaxOffset = Math.max(0, filteredTeams.length - BAR_LIST_WINDOW)
+  const teamOffset = Math.min(rawOffset, teamMaxOffset)
+  const visibleTeams = filteredTeams.slice(teamOffset, teamOffset + BAR_LIST_WINDOW)
+  const agentMaxOffset = Math.max(0, filteredAgents.length - BAR_LIST_WINDOW)
+  const agentOffset = Math.min(rawOffset, agentMaxOffset)
+  const visibleAgents = filteredAgents.slice(agentOffset, agentOffset + BAR_LIST_WINDOW)
 
   return (
     <Box flexDirection="column">
@@ -470,14 +476,38 @@ export function renderAbovePromptBar({
                 )
               })
             )}
-            {filteredTeams.length > visibleTeams.length && (
-              <Text dimColor size="caption">
-                {msg(
-                  locale,
-                  `已展示前 ${visibleTeams.length} / ${filteredTeams.length} 个团队，输入关键词可继续过滤`,
-                  `Showing ${visibleTeams.length} of ${filteredTeams.length} teams — type to filter`,
-                )}
-              </Text>
+            {filteredTeams.length > BAR_LIST_WINDOW && (
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingTop="xs">
+                <Text dimColor size="caption">
+                  {msg(
+                    locale,
+                    `第 ${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} / 共 ${filteredTeams.length} 个团队 · 滚轮滚动`,
+                    `${teamOffset + 1}–${Math.min(filteredTeams.length, teamOffset + visibleTeams.length)} of ${filteredTeams.length} teams · scroll`,
+                  )}
+                </Text>
+                <Box flexDirection="row" alignItems="center" gap="sm">
+                  {teamOffset > 0 && (
+                    <Button
+                      key="am:bar-scroll-up"
+                      plain
+                      dimColor
+                      onPress={() => actions.scrollList(-BAR_LIST_WINDOW)}
+                    >
+                      <Text size="caption">{msg(locale, '↑ 上翻', '↑ Up')}</Text>
+                    </Button>
+                  )}
+                  {teamOffset < teamMaxOffset && (
+                    <Button
+                      key="am:bar-scroll-down"
+                      plain
+                      dimColor
+                      onPress={() => actions.scrollList(BAR_LIST_WINDOW)}
+                    >
+                      <Text size="caption">{msg(locale, '↓ 下翻', '↓ Down')}</Text>
+                    </Button>
+                  )}
+                </Box>
+              </Box>
             )}
           </Box>
         </Box>
@@ -528,7 +558,7 @@ export function renderAbovePromptBar({
                   dimColor
                   onPress={() => actions.clearSelection()}
                 >
-                  <Text size="caption">{msg(locale, '不使用', 'No expert')}</Text>
+                  <Text size="caption">{msg(locale, '不使用专家', 'No expert')}</Text>
                 </Button>
               )}
               <Button
@@ -605,14 +635,38 @@ export function renderAbovePromptBar({
                 )
               })
             )}
-            {filteredAgents.length > visibleAgents.length && (
-              <Text dimColor size="caption">
-                {msg(
-                  locale,
-                  `已展示前 ${visibleAgents.length} / ${filteredAgents.length} 个专家，输入关键词可继续过滤`,
-                  `Showing ${visibleAgents.length} of ${filteredAgents.length} experts — type to filter`,
-                )}
-              </Text>
+            {filteredAgents.length > BAR_LIST_WINDOW && (
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingTop="xs">
+                <Text dimColor size="caption">
+                  {msg(
+                    locale,
+                    `第 ${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} / 共 ${filteredAgents.length} 个专家 · 滚轮滚动`,
+                    `${agentOffset + 1}–${Math.min(filteredAgents.length, agentOffset + visibleAgents.length)} of ${filteredAgents.length} experts · scroll`,
+                  )}
+                </Text>
+                <Box flexDirection="row" alignItems="center" gap="sm">
+                  {agentOffset > 0 && (
+                    <Button
+                      key="am:bar-scroll-up"
+                      plain
+                      dimColor
+                      onPress={() => actions.scrollList(-BAR_LIST_WINDOW)}
+                    >
+                      <Text size="caption">{msg(locale, '↑ 上翻', '↑ Up')}</Text>
+                    </Button>
+                  )}
+                  {agentOffset < agentMaxOffset && (
+                    <Button
+                      key="am:bar-scroll-down"
+                      plain
+                      dimColor
+                      onPress={() => actions.scrollList(BAR_LIST_WINDOW)}
+                    >
+                      <Text size="caption">{msg(locale, '↓ 下翻', '↓ Down')}</Text>
+                    </Button>
+                  )}
+                </Box>
+              </Box>
             )}
           </Box>
         </Box>

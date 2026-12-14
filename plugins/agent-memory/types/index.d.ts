@@ -166,6 +166,7 @@ export type AgentMemoryUiState = {
   search: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
+  barScrollOffset: number
   pendingPrompt: string
   pendingPromptAutoSend: boolean
   currentModel: string

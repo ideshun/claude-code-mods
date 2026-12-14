@@ -951,7 +951,7 @@ test('default-show behind magpie + 1-click ignore/unignore (/expert ignore) for 
   await barBack.unmount()
 })
 
-test('AbovePrompt renders full scrollable expert list without pagination and preserves full long expert names', {
+test('AbovePrompt pins header & search row while scrolling only the inner expert list window and preserves long names', {
   options: BASE_OPTIONS,
 }, async ($, on) => {
   const h = setupHarness(on, {
@@ -973,15 +973,23 @@ test('AbovePrompt renders full scrollable expert list without pagination and pre
   expect(agentBtn?.text).toContain('专家')
   expect(agentBtn?.text).not.toMatch(/def|default|默认/i)
 
-  // Open expert dropdown: renders all 7 owned experts for native scrolling (no pagination bar),
-  // and keeps long names like fe-cisdigital-cap-audit-center2 intact without early ellipsis.
+  // Open expert dropdown: renders a 5-row sliding list under the pinned header/search bar,
+  // shows "不使用专家" action, and keeps long names like fe-cisdigital-cap-audit-center2 intact.
   await bar.press({ key: 'am:agent' })
   await h.flush()
+  expect((await bar.find({ key: 'am:bar-clear-agent' }))?.text).toContain('不使用专家')
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-scroll-down' })).toBeUndefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeUndefined()
   const longRow = await bar.find({ key: 'am:bar-agent:t-db:a-3' })
   expect(longRow?.text).toContain('fe-cisdigital-cap-audit-center2')
+
+  // Scrolling the list reveals remaining experts while keeping top bar & search input pinned.
+  await bar.press({ key: 'am:bar-scroll-down' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:team' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeUndefined()
   await bar.unmount()
 })
 
