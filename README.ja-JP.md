@@ -5,12 +5,13 @@ ideshun による Claude Code プラグイン、mod、関連ツールのカテ�
 ## リポジトリ構成
 
 ```text
-plugins/       インストール可能な Claude Code プラグイン
-  turn-timing/ UI プラグイン：コンパクトで設定可能な返信時間
-mods/          セッション単位の function-hook 実験（予定）
-skills/        独立スキル（予定）
-agents/        独立エージェント定義（予定）
-docs/          共通ドキュメントとスクリーンショット（予定）
+plugins/        インストール可能な Claude Code プラグイン
+  turn-timing/  UI プラグイン：コンパクトで設定可能な返信時間
+  agent-memory/ メモリプラグイン：Tencent Agent Memory 直結・検索対応チーム/エキスパート選択
+mods/           セッション単位の function-hook 実験（予定）
+skills/         独立スキル（予定）
+agents/         独立エージェント定義（予定）
+docs/           共通ドキュメントとスクリーンショット（予定）
 ```
 
 公開済みプラグインはルートの `.claude-plugin/marketplace.json` に一覧されています。新しい項目はリポジトリ直下ではなく、対応するカテゴリに追加します。
@@ -20,8 +21,9 @@ docs/          共通ドキュメントとスクリーンショット（予定�
 | プラグイン | カテゴリ | 内容 | 状態 |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.ja-JP.md) | UI / 時間計測 | 完了した返信ごとに、合計・思考・回答・ツール時間を返信末尾へ追加 | v0.1.5 |
+| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、入力欄上で検索可能なチーム・エキスパート切替、L3/L2 リコール、資産ツール、メモリブラウザを提供 | v0.1.3 |
 
-ドキュメントは [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md)、[日本語](plugins/turn-timing/README.ja-JP.md) を提供しています。
+`turn-timing` は [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md)、[日本語](plugins/turn-timing/README.ja-JP.md)、`agent-memory` は [English](plugins/agent-memory/README.md)、[中文](plugins/agent-memory/README.zh-CN.md) のドキュメントを提供しています。
 
 ## marketplace からインストール
 
@@ -30,6 +32,7 @@ Claude Code のターミナルセッションで次を実行します。
 ```bash
 /plugin marketplace add ideshun/claude-code-mods
 /plugin install turn-timing@claude-code-mods
+/plugin install agent-memory@claude-code-mods
 ```
 
 user scope を選択し、設定画面でオプションを完了してください。現在のセッションで有効になり、以降の新規セッションでも user scope から自動的に読み込まれます。
@@ -39,6 +42,7 @@ user scope を選択し、設定画面でオプションを完了してくださ
 ```bash
 /plugin marketplace update claude-code-mods
 /plugin update turn-timing@claude-code-mods
+/plugin update agent-memory@claude-code-mods
 ```
 
 Claude Desktop の Code タブでは `/plugin install` を使用できません。ターミナルの Claude Code でインストールするか、開発時はプラグイン README の `--plugin-dir` 手順を使用してください。
@@ -60,8 +64,12 @@ token 指標は既定で有効です（`showTokens`）。Plugins 設定の Langu
 対象ホストと一致する Claude Code バージョンを使用してください。このリポジトリは現在、Claude Desktop Code タブ同梱の Claude Code 2.1.321 function-hook API を対象としています。
 
 ```bash
+./scripts/verify.sh
+# 個別実行:
 claude plugin validate plugins/turn-timing
 claude plugin test plugins/turn-timing
+claude plugin validate plugins/agent-memory
+claude plugin test plugins/agent-memory
 ```
 
 ## ライセンス

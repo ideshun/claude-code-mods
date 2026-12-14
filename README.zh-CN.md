@@ -5,12 +5,13 @@
 ## 仓库结构
 
 ```text
-plugins/       可安装的 Claude Code 插件（每个含 .claude-plugin/plugin.json）
-  turn-timing/ UI 插件：精简、可配置的单次回复耗时
-mods/          会话级函数钩子实验（规划）
-skills/        独立技能（规划）
-agents/        独立 Agent 定义（规划）
-docs/          共用文档与截图（规划）
+plugins/        可安装的 Claude Code 插件（每个含 .claude-plugin/plugin.json）
+  turn-timing/  UI 插件：精简、可配置的单次回复耗时
+  agent-memory/ 记忆插件：腾讯 Agent Memory 直连集成，输入框上方搜索直选团队与专家
+mods/           会话级函数钩子实验（规划）
+skills/         独立技能（规划）
+agents/         独立 Agent 定义（规划）
+docs/           共用文档与截图（规划）
 ```
 
 每个可安装插件放在 `plugins/` 下自己的目录中。根目录 `.claude-plugin/marketplace.json` 列出已发布插件；后续内容按类别添加，不放在仓库根目录。
@@ -20,8 +21,9 @@ docs/          共用文档与截图（规划）
 | 插件 | 分类 | 功能 | 状态 |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.zh-CN.md) | UI / 计时 | 在每次完成回复的末尾显示总耗时、思考、回答与工具耗时 | v0.1.5 |
+| [agent-memory](plugins/agent-memory/README.zh-CN.md) | 记忆 / 专家 | 直连腾讯 Agent Memory，在输入框正上方提供带搜索过滤的团队/专家选择器、服务端默认专家同步、L3/L2 记忆召回、资产工具与记忆浏览面板 | v0.1.3 |
 
-插件文档提供 [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md) 和 [日本語](plugins/turn-timing/README.ja-JP.md) 版本。
+`turn-timing` 提供 [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md) 和 [日本語](plugins/turn-timing/README.ja-JP.md) 文档；`agent-memory` 提供 [English](plugins/agent-memory/README.md) 和 [中文](plugins/agent-memory/README.zh-CN.md) 文档。
 
 ## 从 marketplace 安装
 
@@ -30,6 +32,7 @@ docs/          共用文档与截图（规划）
 ```bash
 /plugin marketplace add ideshun/claude-code-mods
 /plugin install turn-timing@claude-code-mods
+/plugin install agent-memory@claude-code-mods
 ```
 
 选择 user scope，在配置界面完成设置。当前会话立即生效，新会话自动从 user scope 加载。
@@ -39,6 +42,7 @@ docs/          共用文档与截图（规划）
 ```bash
 /plugin marketplace update claude-code-mods
 /plugin update turn-timing@claude-code-mods
+/plugin update agent-memory@claude-code-mods
 ```
 
 Claude Desktop 的 Code 标签页不提供 `/plugin install`；请在终端 Claude Code 会话中安装，开发时也可按插件 README 使用 `--plugin-dir`。
@@ -60,8 +64,12 @@ token 指标默认开启（`showTokens`）。Plugins 设置中的 Language 选�
 请使用与目标宿主匹配的 Claude Code 版本。本仓库当前针对 Claude Desktop Code 标签页内置的 Claude Code 2.1.321 函数钩子 API。
 
 ```bash
+./scripts/verify.sh
+# 或分别执行：
 claude plugin validate plugins/turn-timing
 claude plugin test plugins/turn-timing
+claude plugin validate plugins/agent-memory
+claude plugin test plugins/agent-memory
 ```
 
 ## 许可证

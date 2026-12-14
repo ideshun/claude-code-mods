@@ -1,0 +1,147 @@
+{
+  "name": "agent-memory",
+  "version": "0.1.3",
+  "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
+  "license": "MIT",
+  "author": {
+    "name": "ideshun"
+  },
+  "keywords": [
+    "agent-memory",
+    "memory",
+    "expert-selector",
+    "knowledge",
+    "skills",
+    "desktop",
+    "terminal"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "hubUrl": {
+      "type": "string",
+      "title": "Memory Hub URL",
+      "description": "Memory Panel / Hub base URL, e.g. http://127.0.0.1:8125. Leave empty to keep the plugin idle.",
+      "default": ""
+    },
+    "instanceId": {
+      "type": "string",
+      "title": "Instance ID",
+      "description": "Agent Memory instance ID sent as X-Tdai-Service-Id.",
+      "default": "default"
+    },
+    "userKey": {
+      "type": "string",
+      "title": "User Key",
+      "description": "Agent Memory user key (sk-mem-...) sent as X-Tdai-User-Key. Stored in secure storage.",
+      "sensitive": true,
+      "default": ""
+    },
+    "kernelUrl": {
+      "type": "string",
+      "title": "Kernel API URL",
+      "description": "Optional MemoryCore kernel URL (e.g. http://127.0.0.1:8420). Leave empty to infer Hub host on port 8420.",
+      "default": ""
+    },
+    "defaultAgentId": {
+      "type": "string",
+      "title": "Default Agent ID",
+      "description": "Optional fallback agent ID override when no server default is set.",
+      "default": ""
+    },
+    "useServerDefault": {
+      "type": "boolean",
+      "title": "Use Agent Memory default expert",
+      "description": "When enabled, every new session automatically switches to the default Team/Agent configured in Agent Memory. When disabled, uses the last locally selected expert (falling back to the Agent Memory default if never chosen locally).",
+      "default": true
+    },
+    "autoSelectExpert": {
+      "type": "boolean",
+      "title": "Auto-select fallback expert",
+      "description": "Automatically pick your first available owned expert when neither a server default nor a previous local choice exists.",
+      "default": true
+    },
+    "injectMemory": {
+      "type": "boolean",
+      "title": "Inject recalled memories",
+      "description": "Recall the selected expert's memories before each turn and attach them invisibly to model context.",
+      "default": true
+    },
+    "layers": {
+      "type": "string",
+      "title": "Pre-injected layers",
+      "description": "Comma-separated memory layers recalled each turn (default L3,L2; use am_memory_search for L1/L0 on demand).",
+      "default": "L3,L2"
+    },
+    "topK": {
+      "type": "string",
+      "title": "Max memories per layer",
+      "description": "Maximum memories recalled per layer (1-10, default 4).",
+      "default": "4"
+    },
+    "skillIndex": {
+      "type": "boolean",
+      "title": "Inject bound skill catalogue",
+      "description": "Include the expert's bound skill catalogue alongside recalled memories each turn.",
+      "default": true
+    },
+    "enableTools": {
+      "type": "boolean",
+      "title": "Register asset tools",
+      "description": "Register am_knowledge_resources, am_knowledge_call, am_memory_search, am_memory_update, am_skill_search, and am_skill_read.",
+      "default": true
+    },
+    "respectBindings": {
+      "type": "boolean",
+      "title": "Respect Hub asset bindings",
+      "description": "Restrict wiki, code-graph, and skill tools to assets bound to the selected expert in the Hub.",
+      "default": true
+    },
+    "writeMemory": {
+      "type": "boolean",
+      "title": "Write turns back to memory",
+      "description": "Import completed turns back into the selected expert's L0 memory via chat-memory/import.",
+      "default": false
+    },
+    "writeAssistant": {
+      "type": "boolean",
+      "title": "Include assistant reply in write-back",
+      "description": "Pair the user message with the assistant's final answer when writing back to L0 memory.",
+      "default": true
+    },
+    "skillLearning": {
+      "type": "boolean",
+      "title": "Enable skill learning",
+      "description": "Send completed turns (user, tool calls/results, assistant) to kernel /v3/skill/conversation/add for skill extraction.",
+      "default": false
+    },
+    "showSelectorBar": {
+      "type": "boolean",
+      "title": "Show selector bar above prompt",
+      "description": "Display the inline team & expert selector directly above the input box.",
+      "default": true
+    },
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "UI language for selector bar, pane, and command outputs.",
+      "options": [
+        "Auto",
+        "中文",
+        "English"
+      ],
+      "default": "Auto"
+    },
+    "timeoutMs": {
+      "type": "string",
+      "title": "Request timeout (ms)",
+      "description": "Per-request timeout in milliseconds (1000-8000, default 5000).",
+      "default": "5000"
+    },
+    "refreshMs": {
+      "type": "string",
+      "title": "List cache TTL (ms)",
+      "description": "Cache duration for team and expert lists in milliseconds (5000-600000, default 10000).",
+      "default": "10000"
+    }
+  }
+}

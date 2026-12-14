@@ -2,18 +2,16 @@
 set -eu
 
 repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-plugin_dir="$repo_dir/plugins/turn-timing"
 claude_bin=${CLAUDE_BIN:-claude}
+tsc_bin=${TSC_BIN:-tsc}
 
 "$claude_bin" --version
-"$claude_bin" plugin validate "$plugin_dir"
-"$claude_bin" plugin test "$plugin_dir"
-"${TSC_BIN:-tsc}" --project "$plugin_dir/tsconfig.json"
+"$claude_bin" plugin validate "$repo_dir"
 
-# Optional: verify the code that is actually installed, without changing it.
-if [ "$#" -gt 0 ]; then
-  for file in .claude-plugin/plugin.json hooks/hooks.json hooks/register.tsx hooks/history.ts types/index.d.ts; do
-    diff -u "$plugin_dir/$file" "$1/$file"
-    shasum -a 256 "$1/$file"
-  done
-fi
+for name in turn-timing agent-memory; do
+  plugin_dir="$repo_dir/plugins/$name"
+  echo "=== Verifying $name ==="
+  "$claude_bin" plugin validate --strict --profile directory "$plugin_dir"
+  "$claude_bin" plugin test "$plugin_dir"
+  "$tsc_bin" --project "$plugin_dir/tsconfig.json"
+done

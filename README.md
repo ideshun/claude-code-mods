@@ -7,12 +7,13 @@ A categorized collection of Claude Code plugins, mods, and related tools by ides
 ## Repository layout
 
 ```text
-plugins/       Installable Claude Code plugins (each has .claude-plugin/plugin.json)
-  turn-timing/ UI plugin: compact, configurable reply timing
-mods/          Session-scoped function-hook experiments (future)
-skills/        Standalone skills (future)
-agents/        Standalone agent definitions (future)
-docs/          Shared documentation and screenshots (future)
+plugins/        Installable Claude Code plugins (each has .claude-plugin/plugin.json)
+  turn-timing/  UI plugin: compact, configurable reply timing
+  agent-memory/ Memory plugin: direct Tencent Agent Memory integration with searchable team & expert selector
+mods/           Session-scoped function-hook experiments (future)
+skills/         Standalone skills (future)
+agents/         Standalone agent definitions (future)
+docs/           Shared documentation and screenshots (future)
 ```
 
 Each installable plugin lives in its own folder under `plugins/`. The root `.claude-plugin/marketplace.json` lists published plugins. New work should be added to its matching category rather than the repository root.
@@ -22,8 +23,9 @@ Each installable plugin lives in its own folder under `plugins/`. The root `.cla
 | Plugin | Category | What it does | Status |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.en.md) | UI / timing | Adds compact, configurable per-reply timing to Claude Desktop's end of the reply body | v0.1.5 |
+| [agent-memory](plugins/agent-memory/README.md) | Memory / workflow | Direct Tencent Agent Memory integration with searchable inline team & expert dropdowns above the prompt, server default sync, L3/L2 recall, asset tools, and memory browser | v0.1.3 |
 
-The plugin has [English](plugins/turn-timing/README.en.md), [中文](plugins/turn-timing/README.zh-CN.md) and [日本語](plugins/turn-timing/README.ja-JP.md) documentation.
+`turn-timing` has [English](plugins/turn-timing/README.en.md), [中文](plugins/turn-timing/README.zh-CN.md) and [日本語](plugins/turn-timing/README.ja-JP.md) documentation; `agent-memory` has [English](plugins/agent-memory/README.md) and [中文](plugins/agent-memory/README.zh-CN.md) documentation.
 
 ## Install from this marketplace
 
@@ -32,6 +34,7 @@ In a Claude Code terminal session:
 ```bash
 /plugin marketplace add ideshun/claude-code-mods
 /plugin install turn-timing@claude-code-mods
+/plugin install agent-memory@claude-code-mods
 ```
 
 Choose the user scope when prompted, then complete the plugin's configuration screen. The plugin is active in the current session; newly started sessions load it automatically from the user scope.
@@ -41,6 +44,7 @@ To update later:
 ```bash
 /plugin marketplace update claude-code-mods
 /plugin update turn-timing@claude-code-mods
+/plugin update agent-memory@claude-code-mods
 ```
 
 Claude Desktop's Code tab does not offer `/plugin install`; configure installed plugins from a terminal Claude Code session, or see each plugin's README for `--plugin-dir` development instructions.
@@ -62,8 +66,12 @@ Token metrics are enabled by default (`showTokens`). The Plugins settings expose
 Use the Claude Code version that matches the target host. This repository currently targets the Claude Desktop Code tab's bundled Claude Code 2.1.321 function-hook API.
 
 ```bash
+./scripts/verify.sh
+# or individually:
 claude plugin validate plugins/turn-timing
 claude plugin test plugins/turn-timing
+claude plugin validate plugins/agent-memory
+claude plugin test plugins/agent-memory
 ```
 
 ## License
