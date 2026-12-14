@@ -947,3 +947,32 @@ test('pickOnFirstTurn pauses first prompt, opens AbovePrompt expert dropdown, re
   expect('text' in secondRes && secondRes.text).toBe('帮我排查线上缓存穿透问题')
   expect(h.getLastContext()?.join('\n')).toContain('expert="PG专家"')
 })
+
+test('re-syncs default expert cleanly after /clear without requiring a new session.start', {
+  options: { ...BASE_OPTIONS, useServerDefault: true },
+}, async ($, on) => {
+  let sid = 'clear-sess-1'
+  const h = setupHarness(on, {
+    sessionId: () => sid,
+    serverDefault: { team_id: 't-fe', agent_id: 'a-react', task_id: 'default' },
+  })
+  on('command.run', { command: 'clear' }, () => {
+    sid = 'clear-sess-2'
+    return { text: 'cleared' }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  await $.command.run(expertCmd('use PG专家'))
+  await $.session.end({ reason: 'clear', sessionId: 'clear-sess-1', resume: { id: 'clear-sess-1' } })
+  await $.command.run({
+    command: 'clear',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: false, columns: 100 },
+  })
+  await h.flush()
+
+  const statusAfterClear = await $.command.run(expertCmd('status'))
+  expect(statusAfterClear.text).toContain('前端团队 / React专家')
+})

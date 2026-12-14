@@ -973,16 +973,19 @@ export const register: Register = (on, options) => {
 
   on('session.end', async ($, e, next) => {
     rt.generation++
-    rt.ended = true
+    const isTransition = e.reason === 'clear' || e.reason === 'resume'
+    rt.ended = !isTransition
     rt.currentSessionId = ''
-    rt.workspaceKey = ''
-    rt.projectName = ''
+    if (!isTransition) {
+      rt.workspaceKey = ''
+      rt.projectName = ''
+      rt.teams = []
+      rt.agentsByTeam = {}
+    }
     rt.firstTurnConfirmed = false
     rt.activeTeamId = ''
     rt.barPicker = 'none'
     rt.barSearch = ''
-    rt.teams = []
-    rt.agentsByTeam = {}
     rt.selection = null
     rt.serverDefault = null
     rt.bindings = null
@@ -990,10 +993,36 @@ export const register: Register = (on, options) => {
     rt.lastInjectionKey = ''
     rt.turnTools = []
     rt.syncInFlight = null
-    await update($, catalogAtom, () => initialCatalogState)
+    await update($, catalogAtom, prev => ({
+      ...initialCatalogState,
+      ...(isTransition ? { identity: prev.identity, teams: prev.teams, agentsByTeam: prev.agentsByTeam } : {}),
+    }))
     await update($, activityAtom, () => initialActivityState)
     await update($, memoryAtom, () => initialMemoryState)
     return next(e)
+  }).catch((_, e, next) => next(e))
+
+  // /clear, /resume, and /branch switch to a new session id without firing session.start again.
+  on('command.run', { command: ['clear', 'resume', 'branch'] }, async ($, e, next) => {
+    const prevSessionId = rt.currentSessionId || (await $.session.id())
+    const result = await next(e)
+    const nextSessionId = await $.session.id()
+    if (nextSessionId !== prevSessionId) {
+      rt.generation++
+      rt.ended = false
+      rt.currentSessionId = nextSessionId
+      rt.firstTurnConfirmed = false
+      rt.selection = null
+      rt.bindings = null
+      rt.lastUserText = ''
+      rt.lastInjectionKey = ''
+      rt.turnTools = []
+      rt.syncInFlight = null
+      if (rt.configured && isEndpointActive(rt)) {
+        void syncCatalog($, rt, false)
+      }
+    }
+    return result
   }).catch((_, e, next) => next(e))
 
   // ── Per-turn implicit recall & skill catalogue injection ─────────────────
@@ -1354,8 +1383,10 @@ export const register: Register = (on, options) => {
     }
 
     const narrowed = e as Extract<typeof e, { surface: 'desktop' | 'terminal' }>
-    return renderAbovePromptBar({
-      elements: $.ui.resolve(narrowed),
+    const elements = $.ui.resolve(narrowed)
+    const below = await next(e).catch(() => undefined)
+    const mine = renderAbovePromptBar({
+      elements,
       e: narrowed,
       config: rt.config,
       ui,
@@ -1375,6 +1406,16 @@ export const register: Register = (on, options) => {
         openPane: tab => openPaneAction($, rt, tab),
       },
     })
+    if (below && (below as { type?: string }).type !== 'engine') {
+      const { Box } = elements
+      return (
+        <Box flexDirection="column" gap="xs">
+          {mine}
+          {below}
+        </Box>
+      )
+    }
+    return mine
   })
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
