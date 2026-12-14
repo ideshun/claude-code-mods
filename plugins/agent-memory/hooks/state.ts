@@ -15,7 +15,7 @@ const STORE_SELECTIONS = 'selections-v1'
 const STORE_LAST_SELECTION = 'last-selection-v1'
 const STORE_CLEARED_SESSIONS = 'cleared-sessions-v1'
 const STORE_TOGGLES = 'toggles-v1'
-const STORE_ALLOWED_MODELS = 'allowed-models-v1'
+const STORE_IGNORED_MODELS = 'ignored-models-v1'
 
 export const initialUiState: AgentMemoryUiState = {
   activeTeamId: '',
@@ -23,11 +23,10 @@ export const initialUiState: AgentMemoryUiState = {
   search: '',
   barPicker: 'none',
   barSearch: '',
-  barScrollOffset: 0,
   currentModel: '',
   currentBaseUrl: '',
-  allowedModels: [],
-  endpointMatched: true,
+  ignoredModels: [],
+  endpointActive: true,
   endpointReason: '',
   loading: false,
   error: '',
@@ -98,7 +97,7 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   const record = raw as Record<string, unknown>
   const out: AgentMemoryRuntimeToggles = {}
   if (typeof record.useServerDefault === 'boolean') out.useServerDefault = record.useServerDefault
-  if (typeof record.matchModelEndpoint === 'boolean') out.matchModelEndpoint = record.matchModelEndpoint
+  if (typeof record.requireMatchingBaseUrl === 'boolean') out.requireMatchingBaseUrl = record.requireMatchingBaseUrl
   if (typeof record.injectMemory === 'boolean') out.injectMemory = record.injectMemory
   if (typeof record.writeMemory === 'boolean') out.writeMemory = record.writeMemory
   if (typeof record.skillLearning === 'boolean') out.skillLearning = record.skillLearning
@@ -106,8 +105,8 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   return out
 }
 
-async function readAllowedModels($: StoreHost): Promise<string[]> {
-  const raw = await $.store.get(STORE_ALLOWED_MODELS)
+async function readIgnoredModels($: StoreHost): Promise<string[]> {
+  const raw = await $.store.get(STORE_IGNORED_MODELS)
   if (!Array.isArray(raw)) return []
   return raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
 }
@@ -117,23 +116,23 @@ export type PersistedSnapshot = {
   lastSelection: AgentMemorySelection | null
   isCleared: boolean
   toggles: AgentMemoryRuntimeToggles
-  allowedModels: string[]
+  ignoredModels: string[]
 }
 
 export async function loadPersistedState($: StoreHost, sessionId: string): Promise<PersistedSnapshot> {
-  const [map, rawLast, cleared, toggles, allowedModels] = await Promise.all([
+  const [map, rawLast, cleared, toggles, ignoredModels] = await Promise.all([
     readSelectionsMap($),
     $.store.get(STORE_LAST_SELECTION),
     readClearedList($),
     readToggles($),
-    readAllowedModels($),
+    readIgnoredModels($),
   ])
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
     lastSelection: isSelection(rawLast) ? rawLast : null,
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,
-    allowedModels,
+    ignoredModels,
   }
 }
 
@@ -178,6 +177,6 @@ export async function saveRuntimeToggles($: StoreHost, toggles: AgentMemoryRunti
   await $.store.set(STORE_TOGGLES, toggles)
 }
 
-export async function saveAllowedModels($: StoreHost, models: readonly string[]): Promise<void> {
-  await $.store.set(STORE_ALLOWED_MODELS, [...new Set(models.filter(item => item.trim() !== ''))])
+export async function saveIgnoredModels($: StoreHost, models: readonly string[]): Promise<void> {
+  await $.store.set(STORE_IGNORED_MODELS, [...new Set(models.filter(item => item.trim() !== ''))])
 }

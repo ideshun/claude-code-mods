@@ -31,7 +31,7 @@ export type PaneActions = {
   setMemoryQuery: (query: string) => Promise<void>
   toggleMemoryExpand: (itemKey: string) => Promise<void>
   toggleFlag: (key: keyof AgentMemoryRuntimeToggles) => Promise<void>
-  toggleAllowCurrentModel: () => Promise<void>
+  toggleIgnoreCurrentModel: () => Promise<void>
   closePane: () => Promise<void>
 }
 
@@ -256,30 +256,32 @@ export function renderAgentMemoryPane({
       <Box flexDirection="column" gap={1}>
         {header}
         {notices}
-        {!ui.endpointMatched && flags.matchModelEndpoint && (
+        {!ui.endpointActive && (
           <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
             <Text color="warning" size="caption" wrap="wrap">
               {msg(
                 locale,
-                `当前模型或端点未匹配 Hub（${ui.endpointReason}），输入框上方卡片与记忆注入已自动暂停。可将当前模型加入白名单，或关闭端点匹配开关。`,
-                `Current model/endpoint does not match Hub (${ui.endpointReason}). Card and recall are paused until you allow this model or disable endpoint matching.`,
+                `当前模型在忽略名单中或端点未匹配（${ui.endpointReason}），输入框上方卡片与记忆注入已暂停。`,
+                `Current model is ignored or endpoint mismatched (${ui.endpointReason}). Card and recall are paused.`,
               )}
             </Text>
             <Box flexDirection="row" gap={1} flexWrap="wrap">
               {ui.currentModel !== '' && (
                 <Button
-                  key="am:allow-current-model"
+                  key="am:unignore-current-model"
                   variant="primary"
-                  label={msg(locale, `信任当前模型 (${truncate(ui.currentModel, 24)})`, `Allow current model (${truncate(ui.currentModel, 24)})`)}
-                  onPress={() => actions.toggleAllowCurrentModel()}
+                  label={msg(locale, `取消忽略当前模型 (${truncate(ui.currentModel, 26)})`, `Restore current model (${truncate(ui.currentModel, 26)})`)}
+                  onPress={() => actions.toggleIgnoreCurrentModel()}
                 />
               )}
-              <Button
-                key="am:disable-endpoint-match"
-                variant="secondary"
-                label={msg(locale, '关闭端点匹配', 'Disable endpoint match')}
-                onPress={() => actions.toggleFlag('matchModelEndpoint')}
-              />
+              {flags.requireMatchingBaseUrl && (
+                <Button
+                  key="am:disable-baseurl-match"
+                  variant="secondary"
+                  label={msg(locale, '关闭 Base URL 严格校验', 'Disable strict Base URL match')}
+                  onPress={() => actions.toggleFlag('requireMatchingBaseUrl')}
+                />
+              )}
             </Box>
           </Box>
         )}
@@ -414,7 +416,10 @@ export function renderAgentMemoryPane({
                   {filteredAgents.map(agent => {
                     const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === activeTeamId
                     const isDefault = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === activeTeamId
-                    const desc = agent.description ? truncate(agent.description, Math.max(14, Math.min(28, maxWidth - 28))) : ''
+                    const badgeReserve = (active && isDefault) ? 16 : (active || isDefault) ? 9 : 2
+                    const nameText = truncate(agent.name, Math.max(36, maxWidth - badgeReserve))
+                    const descBudget = Math.max(0, maxWidth - badgeReserve - nameText.length - 2)
+                    const desc = agent.description && descBudget >= 8 ? truncate(agent.description, descBudget) : ''
                     return (
                       <Box
                         key={`am:pane-row:${agent.agentId}`}
@@ -423,16 +428,18 @@ export function renderAgentMemoryPane({
                         alignItems="center"
                         gap="sm"
                       >
-                        <Button
-                          key={`am:pick:${agent.agentId}`}
-                          plain
-                          onPress={() => actions.selectAgent(activeTeamId, agent.agentId)}
-                        >
-                          <Text size="footnote" weight={active ? 'semibold' : 'medium'}>{truncate(agent.name, 26)}</Text>
-                          {desc !== '' && (
-                            <Text dimColor size="caption">{`  ${desc}`}</Text>
-                          )}
-                        </Button>
+                        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                          <Button
+                            key={`am:pick:${agent.agentId}`}
+                            plain
+                            onPress={() => actions.selectAgent(activeTeamId, agent.agentId)}
+                          >
+                            <Text size="footnote" weight={active ? 'semibold' : 'medium'} wrap="truncate">{nameText}</Text>
+                            {desc !== '' && (
+                              <Text dimColor size="caption" wrap="truncate">{`  ${desc}`}</Text>
+                            )}
+                          </Button>
+                        </Box>
                         {(active || isDefault) && (
                           <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
                             {active && <Text color="success" size="caption" weight="medium">{msg(locale, '当前', 'current')}</Text>}
@@ -630,26 +637,26 @@ export function renderAgentMemoryPane({
         <Text dimColor size="caption">{`User Key: ${config.userKey ? keyHintOf(config.userKey) : '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Model: ${ui.currentModel || '(未知 / unknown)'}`}</Text>
         <Text dimColor size="caption">{`ANTHROPIC_BASE_URL: ${ui.currentBaseUrl || '(未设置 / unset)'}`}</Text>
-        <Text color={ui.endpointMatched ? 'success' : 'warning'} size="caption" wrap="wrap">
-          {ui.endpointMatched
-            ? msg(locale, `端点匹配：已启用（${ui.endpointReason || 'ok'}）`, `Endpoint match: active (${ui.endpointReason || 'ok'})`)
-            : msg(locale, `端点匹配：未匹配，卡片与注入已暂停（${ui.endpointReason}）`, `Endpoint match: paused (${ui.endpointReason})`)}
+        <Text color={ui.endpointActive ? 'success' : 'warning'} size="caption" wrap="wrap">
+          {ui.endpointActive
+            ? msg(locale, '模型状态：已启用（默认显示，黑名单内的模型才隐藏）', 'Model status: active (shown by default unless blacklisted)')
+            : msg(locale, `模型状态：已忽略，卡片与注入暂停（${ui.endpointReason}）`, `Model status: ignored (${ui.endpointReason})`)}
         </Text>
-        {ui.allowedModels.length > 0 && (
+        {ui.ignoredModels.length > 0 && (
           <Text dimColor size="caption" wrap="wrap">
-            {msg(locale, `已信任模型白名单：${ui.allowedModels.join(', ')}`, `Allowed models: ${ui.allowedModels.join(', ')}`)}
+            {msg(locale, `已忽略模型黑名单：${ui.ignoredModels.join(', ')}`, `Ignored models: ${ui.ignoredModels.join(', ')}`)}
           </Text>
         )}
         {ui.currentModel !== '' && (
           <Button
-            key="am:diag-allow-model"
+            key="am:diag-ignore-model"
             plain
             label={
-              ui.allowedModels.some(m => m === ui.currentModel.trim().toLowerCase().replace(/\[[^\]]+\]$/, ''))
-                ? msg(locale, `移出当前模型白名单 (${truncate(ui.currentModel, 26)})`, `Remove current model from whitelist (${truncate(ui.currentModel, 26)})`)
-                : msg(locale, `将当前模型加入白名单 (${truncate(ui.currentModel, 26)})`, `Add current model to whitelist (${truncate(ui.currentModel, 26)})`)
+              ui.ignoredModels.some(m => m === ui.currentModel.trim().toLowerCase().replace(/\[[^\]]+\]$/, ''))
+                ? msg(locale, `从黑名单移出当前模型 (${truncate(ui.currentModel, 28)})`, `Unignore current model (${truncate(ui.currentModel, 28)})`)
+                : msg(locale, `忽略当前模型（此模型下隐藏卡片） (${truncate(ui.currentModel, 28)})`, `Ignore current model (hide card here) (${truncate(ui.currentModel, 28)})`)
             }
-            onPress={() => actions.toggleAllowCurrentModel()}
+            onPress={() => actions.toggleIgnoreCurrentModel()}
           />
         )}
         {serverDefault && (
@@ -699,10 +706,10 @@ export function renderAgentMemoryPane({
       <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column">
         <Text bold size="caption">{msg(locale, '运行时快捷开关（立即生效并持久化）', 'Runtime toggles (saved immediately)')}</Text>
         {toggleButton(
-          'matchModelEndpoint',
-          flags.matchModelEndpoint,
-          '仅在模型 Base URL 域名匹配 Hub 或命中模型规则时加载卡片与注入',
-          'Only activate when model baseUrl domain or model pattern matches Hub',
+          'requireMatchingBaseUrl',
+          flags.requireMatchingBaseUrl,
+          '直连模式按 ANTHROPIC_BASE_URL 域名严格匹配 Hub（本地网关下自动回退黑名单）',
+          'Require ANTHROPIC_BASE_URL domain match in direct mode (blacklist applies behind local gateways)',
         )}
         {toggleButton(
           'useServerDefault',

@@ -21,7 +21,7 @@ docs/           共通ドキュメントとスクリーンショット（予定�
 | プラグイン | カテゴリ | 内容 | 状態 |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.ja-JP.md) | UI / 時間計測 | 完了した返信ごとに、合計・思考・回答・ツール時間を返信末尾へ追加 | v0.1.5 |
-| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、入力欄上で検索可能なチーム・エキスパート切替、L3/L2 リコール、資産ツール、メモリブラウザを提供 | v0.1.7 |
+| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、入力欄上で検索可能なチーム・エキスパート切替、L3/L2 リコール、資産ツール、メモリブラウザを提供 | v0.1.8 |
 
 `turn-timing` は [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md)、[日本語](plugins/turn-timing/README.ja-JP.md)、`agent-memory` は [English](plugins/agent-memory/README.md)、[中文](plugins/agent-memory/README.zh-CN.md) のドキュメントを提供しています。
 

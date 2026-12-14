@@ -27,17 +27,17 @@ export type AgentMemoryConfig = {
   writeAssistant: boolean
   skillLearning: boolean
   showSelectorBar: boolean
-  matchModelEndpoint: boolean
-  modelMatchPatterns: string[]
+  ignoreModelPatterns: string[]
+  requireMatchingBaseUrl: boolean
   language: 'Auto' | '中文' | 'English'
   timeoutMs: number
   refreshMs: number
 }
 
-export type EndpointMatchResult = {
-  matched: boolean
-  via: 'disabled' | 'baseurl' | 'model' | 'none'
-  detail: string
+export type ActivationResult = {
+  active: boolean
+  reason: string
+  ignoredBy?: 'model' | 'pattern' | 'baseurl'
 }
 
 const normalizeServiceUrl = (value: unknown) => {
@@ -63,8 +63,8 @@ export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3'
   return picked.length > 0 ? [...new Set(picked)] : [...fallback]
 }
 
-export const parseModelPatterns = (value: unknown, defaultValue = 'memory-'): string[] => {
-  const raw = value === undefined ? defaultValue : String(value ?? '')
+export const parseModelPatterns = (value: unknown): string[] => {
+  const raw = String(value ?? '')
   return raw
     .split(/[,\n;]+/)
     .map(item => item.trim())
@@ -98,8 +98,8 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
     showSelectorBar: options.showSelectorBar !== false,
-    matchModelEndpoint: options.matchModelEndpoint === true,
-    modelMatchPatterns: parseModelPatterns(options.modelMatchPatterns, 'memory-'),
+    ignoreModelPatterns: parseModelPatterns(options.ignoreModelPatterns),
+    requireMatchingBaseUrl: options.requireMatchingBaseUrl === true,
     language,
     // Keep strictly under Claude Code's 10,000 ms hook budget.
     timeoutMs: clampInt(options.timeoutMs, 5000, 1000, 8000),
@@ -133,7 +133,7 @@ export const resolveLocale = (config: AgentMemoryConfig, envLocale: string): 'zh
 
 export const effectiveFlags = (config: AgentMemoryConfig, toggles: AgentMemoryRuntimeToggles) => ({
   useServerDefault: toggles.useServerDefault ?? config.useServerDefault,
-  matchModelEndpoint: toggles.matchModelEndpoint ?? config.matchModelEndpoint,
+  requireMatchingBaseUrl: toggles.requireMatchingBaseUrl ?? config.requireMatchingBaseUrl,
   injectMemory: toggles.injectMemory ?? config.injectMemory,
   writeMemory: toggles.writeMemory ?? config.writeMemory,
   skillLearning: toggles.skillLearning ?? config.skillLearning,
@@ -191,49 +191,61 @@ export const hostsMatch = (hostA: string, hostB: string): boolean => {
 
 export const normalizeModelId = (modelId: string) => modelId.trim().toLowerCase().replace(/\[[^\]]+\]$/, '')
 
-export const evaluateEndpointMatch = (
+/**
+ * Default-show with blacklist / ignore list:
+ * 1. If the active model is in the persisted `ignoredModels` list -> hidden.
+ * 2. If the active model (ID or label) matches any pattern in `ignoreModelPatterns` -> hidden.
+ * 3. Optional strict direct-mode check (`requireMatchingBaseUrl`): if ANTHROPIC_BASE_URL is a
+ *    non-loopback URL whose host/domain does not match Hub URL -> hidden.
+ *    (Loopback gateways such as magpie 127.0.0.1:18787 cannot expose upstream baseUrl, so they
+ *    rely on the blacklist rather than falsely hiding.)
+ * 4. Otherwise -> active (card shown).
+ */
+export const evaluateActivation = (
   config: AgentMemoryConfig,
   toggles: AgentMemoryRuntimeToggles,
   baseUrl: string,
   modelId: string,
   modelLabel = '',
-  allowedModels: readonly string[] = [],
-): EndpointMatchResult => {
-  const flags = effectiveFlags(config, toggles)
-  if (!flags.matchModelEndpoint) {
-    return { matched: true, via: 'disabled', detail: 'endpoint-match-off' }
-  }
-
-  const hubHosts = extractUrlHosts(config.hubUrl)
-  const baseHosts = extractUrlHosts(baseUrl)
-
-  // Strategy 1: Direct / same-host or same-domain match between ANTHROPIC_BASE_URL and hubUrl.
-  for (const bHost of baseHosts) {
-    for (const hHost of hubHosts) {
-      if (hostsMatch(bHost, hHost)) {
-        return { matched: true, via: 'baseurl', detail: `${bHost} ~ ${hHost}` }
-      }
-    }
-  }
-
-  // Strategy 2a: Explicitly allowed model IDs (e.g. magpie opaque aliases added via /expert allow or Pane).
+  ignoredModels: readonly string[] = [],
+): ActivationResult => {
   const normModel = normalizeModelId(modelId)
-  if (normModel !== '' && allowedModels.some(item => normalizeModelId(item) === normModel)) {
-    return { matched: true, via: 'model', detail: `allowed:${normModel}` }
+  if (normModel !== '' && ignoredModels.some(item => normalizeModelId(item) === normModel)) {
+    return { active: false, ignoredBy: 'model', reason: `ignored:${normModel}` }
   }
 
-  // Strategy 2b: Gateway / proxy-router model pattern match (e.g. memory-deepseek/*).
-  const target = `${modelId} ${modelLabel}`.toLowerCase().trim()
-  if (target !== '' && config.modelMatchPatterns.length > 0) {
-    for (const rawPattern of config.modelMatchPatterns) {
+  const modelLower = modelId.trim().toLowerCase()
+  const target = `${modelLower} ${modelLabel.trim().toLowerCase()}`.trim()
+  if (target !== '' && config.ignoreModelPatterns.length > 0) {
+    for (const rawPattern of config.ignoreModelPatterns) {
       const clean = rawPattern.replace(/\*+/g, '').trim().toLowerCase()
-      if (clean !== '' && target.includes(clean)) {
-        return { matched: true, via: 'model', detail: rawPattern }
+      if (clean === '') continue
+      const matched = clean.endsWith('/') ? modelLower.startsWith(clean) : target.includes(clean)
+      if (matched) {
+        return { active: false, ignoredBy: 'pattern', reason: `pattern:${rawPattern}` }
       }
     }
   }
 
-  const baseDesc = baseHosts[0] || '(unset)'
-  const modelDesc = modelId || '(unknown)'
-  return { matched: false, via: 'none', detail: `base=${baseDesc}, model=${modelDesc}` }
+  const flags = effectiveFlags(config, toggles)
+  if (flags.requireMatchingBaseUrl) {
+    const hubHosts = extractUrlHosts(config.hubUrl)
+    const baseHosts = extractUrlHosts(baseUrl)
+    const hubIsRemote = hubHosts.length > 0 && !hubHosts.every(isLoopbackHost)
+    const baseIsLoopbackOnly = baseHosts.length > 0 && baseHosts.every(isLoopbackHost)
+    // Behind a local loopback router (e.g. magpie -> 127.0.0.1) pointing to a remote Hub,
+    // upstream baseUrl is opaque, so fall back to blacklist instead of hiding everything.
+    if (!(hubIsRemote && baseIsLoopbackOnly)) {
+      const matched = baseHosts.some(bHost => hubHosts.some(hHost => hostsMatch(bHost, hHost)))
+      if (!matched) {
+        return {
+          active: false,
+          ignoredBy: 'baseurl',
+          reason: `base=${baseHosts[0] || '(unset)'} != hub=${hubHosts[0] || '(unset)'}`,
+        }
+      }
+    }
+  }
+
+  return { active: true, reason: 'ok' }
 }

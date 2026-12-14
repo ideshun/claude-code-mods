@@ -23,7 +23,7 @@ Each installable plugin lives in its own folder under `plugins/`. The root `.cla
 | Plugin | Category | What it does | Status |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.en.md) | UI / timing | Adds compact, configurable per-reply timing to Claude Desktop's end of the reply body | v0.1.5 |
-| [agent-memory](plugins/agent-memory/README.md) | Memory / workflow | Direct Tencent Agent Memory integration with searchable inline team & expert dropdowns above the prompt, server default sync, L3/L2 recall, asset tools, and memory browser | v0.1.7 |
+| [agent-memory](plugins/agent-memory/README.md) | Memory / workflow | Direct Tencent Agent Memory integration with searchable inline team & expert dropdowns above the prompt, server default sync, L3/L2 recall, asset tools, and memory browser | v0.1.8 |
 
 `turn-timing` has [English](plugins/turn-timing/README.en.md), [中文](plugins/turn-timing/README.zh-CN.md) and [日本語](plugins/turn-timing/README.ja-JP.md) documentation; `agent-memory` has [English](plugins/agent-memory/README.md) and [中文](plugins/agent-memory/README.zh-CN.md) documentation.
 

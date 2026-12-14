@@ -123,7 +123,7 @@ export type AgentMemoryBrowseState = {
 
 export type AgentMemoryRuntimeToggles = {
   useServerDefault?: boolean
-  matchModelEndpoint?: boolean
+  requireMatchingBaseUrl?: boolean
   injectMemory?: boolean
   writeMemory?: boolean
   skillLearning?: boolean
@@ -150,11 +150,10 @@ export type AgentMemoryUiState = {
   search: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
-  barScrollOffset: number
   currentModel: string
   currentBaseUrl: string
-  allowedModels: string[]
-  endpointMatched: boolean
+  ignoredModels: string[]
+  endpointActive: boolean
   endpointReason: string
   loading: boolean
   error: string

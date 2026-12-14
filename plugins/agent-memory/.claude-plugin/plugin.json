@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, automatic L3/L2 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {
@@ -120,17 +120,17 @@
       "description": "Display the inline team & expert selector directly above the input box.",
       "default": true
     },
-    "matchModelEndpoint": {
-      "type": "boolean",
-      "title": "Only activate on matching model/endpoint",
-      "description": "When enabled, only show the selector card and inject memories when ANTHROPIC_BASE_URL matches the Hub host/domain, or the active model matches Model match patterns / allowed models (/expert allow). Refreshes automatically when switching models.",
-      "default": false
-    },
-    "modelMatchPatterns": {
+    "ignoreModelPatterns": {
       "type": "string",
-      "title": "Model match patterns",
-      "description": "Comma-separated model ID or label keywords used behind local gateways (e.g. memory-, memory-deepseek/). Ignored when endpoint matching is off.",
-      "default": "memory-"
+      "title": "Ignored models (blacklist)",
+      "description": "Comma-separated model IDs or label keywords where the selector card and memory injection are hidden (e.g. deepseek/, auto/). Leave empty to show on all models by default; you can also ignore individual models via /expert ignore.",
+      "default": ""
+    },
+    "requireMatchingBaseUrl": {
+      "type": "boolean",
+      "title": "Require ANTHROPIC_BASE_URL domain match (direct mode)",
+      "description": "Optional: when enabled on non-loopback ANTHROPIC_BASE_URL setups, hide the card if the base URL host/domain does not match Hub URL. Behind local gateways (127.0.0.1/localhost), falls back to the blacklist.",
+      "default": false
     },
     "language": {
       "type": "string",

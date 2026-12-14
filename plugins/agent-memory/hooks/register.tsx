@@ -28,7 +28,7 @@ import {
 import type { AgentMemoryApiContext, ConversationEntry } from './api'
 import {
   effectiveFlags,
-  evaluateEndpointMatch,
+  evaluateActivation,
   isConfigured,
   kernelBaseOf,
   normalizeConfig,
@@ -47,28 +47,25 @@ import {
   initialTogglesState,
   initialUiState,
   loadPersistedState,
-  saveAllowedModels,
+  saveIgnoredModels,
   saveRuntimeToggles,
   saveSessionSelection,
 } from './state'
 import { executeAssetTool, FULL_TOOL_NAMES, registerAssetTools } from './tools'
 import type { ToolScope } from './tools'
 import {
-  DROPDOWN_PAGE_SIZE,
-  filterAgents,
-  filterTeams,
   renderAbovePromptBar,
   sessionModeLabel,
   supportsAbovePrompt,
 } from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v6' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v6' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v6' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v6' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v6' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v6' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v7' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v7' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v7' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v7' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v7' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v7' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
@@ -96,7 +93,6 @@ type Runtime = {
   activeTeamId: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
-  barScrollOffset: number
   teams: AgentMemoryTeam[]
   agentsByTeam: Record<string, AgentMemoryAgent[]>
   selection: AgentMemorySelection | null
@@ -106,8 +102,8 @@ type Runtime = {
   currentModel: string
   currentBaseUrl: string
   modelLabels: Record<string, string>
-  allowedModels: string[]
-  endpointMatched: boolean
+  ignoredModels: string[]
+  endpointActive: boolean
   endpointReason: string
   lastUserText: string
   lastInjectionKey: string
@@ -125,9 +121,7 @@ function isMemoryProxyUrl(url: string) {
 }
 
 function isEndpointActive(rt: Runtime): boolean {
-  if (!rt.configured) return false
-  const flags = effectiveFlags(rt.config, rt.toggles)
-  return !flags.matchModelEndpoint || rt.endpointMatched
+  return rt.configured && rt.endpointActive
 }
 
 async function safeGetSessionModel($: EngineInterface): Promise<string> {
@@ -187,7 +181,7 @@ async function refreshEndpointContext(
     options?.explicitModel !== undefined ? Promise.resolve(options.explicitModel) : safeGetSessionModel($),
     options?.reloadLabels ? safeReadModelLabels($) : Promise.resolve(rt.modelLabels),
   ])
-  if (gen !== rt.generation || rt.ended) return rt.endpointMatched
+  if (gen !== rt.generation || rt.ended) return rt.endpointActive
 
   const baseUrl = (baseUrlRaw ?? '').trim()
   const model = fetchedModel.trim()
@@ -196,10 +190,10 @@ async function refreshEndpointContext(
   rt.currentModel = model
 
   const modelLabel = lookupModelLabel(labels, model)
-  const verdict = evaluateEndpointMatch(rt.config, rt.toggles, baseUrl, model, modelLabel, rt.allowedModels)
-  const wasActive = rt.endpointMatched
-  rt.endpointMatched = verdict.matched
-  rt.endpointReason = verdict.detail
+  const verdict = evaluateActivation(rt.config, rt.toggles, baseUrl, model, modelLabel, rt.ignoredModels)
+  const wasActive = rt.endpointActive
+  rt.endpointActive = verdict.active
+  rt.endpointReason = verdict.reason
 
   const proxyWarning = baseUrl !== '' && isMemoryProxyUrl(baseUrl)
     ? msg(
@@ -213,16 +207,15 @@ async function refreshEndpointContext(
     ...prev,
     currentModel: model,
     currentBaseUrl: baseUrl,
-    allowedModels: rt.allowedModels,
-    endpointMatched: verdict.matched,
-    endpointReason: verdict.detail,
+    ignoredModels: rt.ignoredModels,
+    endpointActive: verdict.active,
+    endpointReason: verdict.reason,
     proxyWarning,
-    ...(!verdict.matched ? { barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 } : {}),
+    ...(!verdict.active ? { barPicker: 'none' as const, barSearch: '' } : {}),
   }))
-  if (!verdict.matched) {
+  if (!verdict.active) {
     rt.barPicker = 'none'
     rt.barSearch = ''
-    rt.barScrollOffset = 0
   }
 
   safeInvalidateUi($)
@@ -230,7 +223,7 @@ async function refreshEndpointContext(
   if (options?.syncIfActivated !== false && rt.configured && isEndpointActive(rt) && (!wasActive || rt.teams.length === 0)) {
     void syncCatalog($, rt, false)
   }
-  return verdict.matched
+  return verdict.active
 }
 
 async function getSessionId($: EngineInterface, rt: Runtime) {
@@ -288,7 +281,6 @@ async function applySelection(
   rt.activeTeamId = stamped.teamId
   rt.barPicker = 'none'
   rt.barSearch = ''
-  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: stamped, bindings: null }))
   await update($, uiAtom, prev => ({
@@ -296,7 +288,6 @@ async function applySelection(
     activeTeamId: stamped.teamId,
     barPicker: 'none' as const,
     barSearch: '',
-    barScrollOffset: 0,
     error: '',
   }))
   await update($, memoryAtom, () => initialMemoryState)
@@ -539,12 +530,11 @@ async function selectTeamAction(
   if (nextBarPicker !== undefined) {
     rt.barPicker = nextBarPicker
     rt.barSearch = ''
-    rt.barScrollOffset = 0
   }
   await update($, uiAtom, prev => ({
     ...prev,
     activeTeamId: teamId,
-    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '', barScrollOffset: 0 } : {}),
+    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '' } : {}),
     error: '',
   }))
   try {
@@ -564,12 +554,10 @@ async function toggleBarPickerAction(
   const nextPicker: AgentMemoryBarPicker = prevUi.barPicker === picker ? 'none' : picker
   rt.barPicker = nextPicker
   rt.barSearch = ''
-  rt.barScrollOffset = 0
   await update($, uiAtom, prev => ({
     ...prev,
     barPicker: nextPicker,
     barSearch: '',
-    barScrollOffset: 0,
   }))
   if (nextPicker === 'agent' && rt.activeTeamId !== '' && !(rt.agentsByTeam[rt.activeTeamId]?.length)) {
     try {
@@ -583,23 +571,12 @@ async function toggleBarPickerAction(
 async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
   rt.barPicker = 'none'
   rt.barSearch = ''
-  rt.barScrollOffset = 0
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
 }
 
 async function setBarSearchAction($: EngineInterface, rt: Runtime, query: string) {
   rt.barSearch = query
-  rt.barScrollOffset = 0
-  await update($, uiAtom, prev => ({ ...prev, barSearch: query, barScrollOffset: 0 }))
-}
-
-async function scrollBarListAction($: EngineInterface, rt: Runtime, delta: number, maxOffset: number) {
-  const step = delta > 0 ? Math.max(1, Math.round(delta)) : delta < 0 ? Math.min(-1, Math.round(delta)) : 0
-  if (step === 0) return
-  const nextOffset = Math.max(0, Math.min(maxOffset, rt.barScrollOffset + step))
-  if (nextOffset === rt.barScrollOffset) return
-  rt.barScrollOffset = nextOffset
-  await update($, uiAtom, prev => ({ ...prev, barScrollOffset: nextOffset }))
+  await update($, uiAtom, prev => ({ ...prev, barSearch: query }))
 }
 
 async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string, agentId: string) {
@@ -641,18 +618,16 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.bindings = null
   rt.barPicker = 'none'
   rt.barSearch = ''
-  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, bindings: null }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
   await update($, memoryAtom, () => initialMemoryState)
 }
 
 async function openPaneAction($: EngineInterface, rt: Runtime, tab: 'experts' | 'memory' | 'diagnostics') {
   rt.barPicker = 'none'
   rt.barSearch = ''
-  rt.barScrollOffset = 0
-  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '' }))
   await $.ui.open({ id: PANE_ID, title: 'Agent Memory', focus: true, closeOnEscape: true })
   if (tab === 'memory') {
     const mem = await read($, memoryAtom)
@@ -673,22 +648,22 @@ async function toggleFlagAction($: EngineInterface, rt: Runtime, key: keyof Agen
   rt.toggles = nextToggles
   await saveRuntimeToggles($, nextToggles)
   await update($, togglesAtom, () => nextToggles)
-  if (key === 'matchModelEndpoint') {
+  if (key === 'requireMatchingBaseUrl') {
     await refreshEndpointContext($, rt, { explicitModel: rt.currentModel, syncIfActivated: true })
   }
 }
 
-async function toggleAllowCurrentModelAction($: EngineInterface, rt: Runtime, mode: 'toggle' | 'allow' | 'unallow' = 'toggle') {
+async function toggleIgnoreCurrentModelAction($: EngineInterface, rt: Runtime, mode: 'toggle' | 'ignore' | 'unignore' = 'toggle') {
   const live = rt.currentModel || (await safeGetSessionModel($))
   const norm = normalizeModelId(live)
   if (norm === '') return ''
-  const exists = rt.allowedModels.some(item => normalizeModelId(item) === norm)
-  const shouldAdd = mode === 'allow' ? true : mode === 'unallow' ? false : !exists
-  const nextModels = shouldAdd
-    ? [...new Set([...rt.allowedModels, norm])]
-    : rt.allowedModels.filter(item => normalizeModelId(item) !== norm)
-  rt.allowedModels = nextModels
-  await saveAllowedModels($, nextModels)
+  const exists = rt.ignoredModels.some(item => normalizeModelId(item) === norm)
+  const shouldIgnore = mode === 'ignore' ? true : mode === 'unignore' ? false : !exists
+  const nextModels = shouldIgnore
+    ? [...new Set([...rt.ignoredModels, norm])]
+    : rt.ignoredModels.filter(item => normalizeModelId(item) !== norm)
+  rt.ignoredModels = nextModels
+  await saveIgnoredModels($, nextModels)
   await refreshEndpointContext($, rt, { explicitModel: live, syncIfActivated: true })
   return norm
 }
@@ -795,7 +770,6 @@ export const register: Register = (on, options) => {
     activeTeamId: '',
     barPicker: 'none',
     barSearch: '',
-    barScrollOffset: 0,
     teams: [],
     agentsByTeam: {},
     selection: null,
@@ -805,8 +779,8 @@ export const register: Register = (on, options) => {
     currentModel: '',
     currentBaseUrl: '',
     modelLabels: {},
-    allowedModels: [],
-    endpointMatched: true,
+    ignoredModels: [],
+    endpointActive: true,
     endpointReason: '',
     lastUserText: '',
     lastInjectionKey: '',
@@ -824,7 +798,6 @@ export const register: Register = (on, options) => {
     rt.currentSessionId = await $.session.id()
     rt.barPicker = 'none'
     rt.barSearch = ''
-    rt.barScrollOffset = 0
     rt.lastUserText = ''
     rt.lastInjectionKey = ''
     rt.turnTools = []
@@ -852,19 +825,19 @@ export const register: Register = (on, options) => {
     rt.currentModel = currentModel
     rt.currentBaseUrl = baseUrl
     rt.modelLabels = modelLabels
-    rt.allowedModels = persisted.allowedModels
+    rt.ignoredModels = persisted.ignoredModels
     const flags = effectiveFlags(rt.config, persisted.toggles)
 
-    const verdict = evaluateEndpointMatch(
+    const verdict = evaluateActivation(
       rt.config,
       persisted.toggles,
       baseUrl,
       currentModel,
       lookupModelLabel(modelLabels, currentModel),
-      persisted.allowedModels,
+      persisted.ignoredModels,
     )
-    rt.endpointMatched = verdict.matched
-    rt.endpointReason = verdict.detail
+    rt.endpointActive = verdict.active
+    rt.endpointReason = verdict.reason
 
     const proxyWarning = baseUrl !== '' && isMemoryProxyUrl(baseUrl)
       ? msg(
@@ -890,9 +863,9 @@ export const register: Register = (on, options) => {
       proxyWarning,
       currentModel,
       currentBaseUrl: baseUrl,
-      allowedModels: persisted.allowedModels,
-      endpointMatched: verdict.matched,
-      endpointReason: verdict.detail,
+      ignoredModels: persisted.ignoredModels,
+      endpointActive: verdict.active,
+      endpointReason: verdict.reason,
       activeTeamId: rt.activeTeamId,
     }))
     await update($, catalogAtom, () => ({
@@ -950,7 +923,6 @@ export const register: Register = (on, options) => {
     rt.activeTeamId = ''
     rt.barPicker = 'none'
     rt.barSearch = ''
-    rt.barScrollOffset = 0
     rt.teams = []
     rt.agentsByTeam = {}
     rt.selection = null
@@ -1154,15 +1126,15 @@ export const register: Register = (on, options) => {
       return { text: msg(locale, '已清除当前会话的专家选择。', 'Cleared expert selection for this session.') }
     }
 
-    if (cmd === 'allow' || cmd === 'unallow') {
-      const target = await toggleAllowCurrentModelAction($, rt, cmd)
+    if (cmd === 'ignore' || cmd === 'unignore') {
+      const target = await toggleIgnoreCurrentModelAction($, rt, cmd)
       if (!target) {
         return { text: msg(locale, '当前会话未能读取到模型 ID。', 'Could not detect the current model ID.') }
       }
       return {
-        text: cmd === 'allow'
-          ? msg(locale, `已将当前模型加入白名单：${target}`, `Added current model to whitelist: ${target}`)
-          : msg(locale, `已将当前模型移出白名单：${target}`, `Removed current model from whitelist: ${target}`),
+        text: cmd === 'ignore'
+          ? msg(locale, `已将当前模型加入忽略黑名单：${target}（此模型下自动隐藏卡片并暂停注入）`, `Ignored current model: ${target} (card & recall paused on this model)`)
+          : msg(locale, `已将当前模型移出忽略黑名单：${target}`, `Removed current model from ignore list: ${target}`),
       }
     }
 
@@ -1177,8 +1149,8 @@ export const register: Register = (on, options) => {
         `Model: ${rt.currentModel || '(unknown)'}`,
         msg(
           locale,
-          `端点匹配：${rt.endpointMatched ? '已启用' : '未匹配（卡片与注入已暂停）'} (${rt.endpointReason || 'ok'})`,
-          `Endpoint match: ${rt.endpointMatched ? 'active' : 'paused'} (${rt.endpointReason || 'ok'})`,
+          `模型状态：${rt.endpointActive ? '已启用' : `已忽略（${rt.endpointReason}）`}`,
+          `Model status: ${rt.endpointActive ? 'active' : `ignored (${rt.endpointReason})`}`,
         ),
         rt.selection
           ? msg(locale, `当前专家：${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`, `Active expert: ${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`)
@@ -1291,15 +1263,15 @@ export const register: Register = (on, options) => {
 
     const liveModel = await safeGetSessionModel($)
     const effectiveModel = liveModel || ui.currentModel
-    const verdict = evaluateEndpointMatch(
+    const verdict = evaluateActivation(
       rt.config,
       toggles,
       ui.currentBaseUrl,
       effectiveModel,
       lookupModelLabel(rt.modelLabels, effectiveModel),
-      ui.allowedModels,
+      ui.ignoredModels,
     )
-    if (rt.configured && flags.matchModelEndpoint && !verdict.matched) {
+    if (rt.configured && !verdict.active) {
       return next(e)
     }
 
@@ -1317,7 +1289,6 @@ export const register: Register = (on, options) => {
         togglePicker: picker => toggleBarPickerAction($, rt, picker),
         closePicker: () => closeBarPickerAction($, rt),
         setBarSearch: query => setBarSearchAction($, rt, query),
-        scrollList: (delta, maxOffset) => scrollBarListAction($, rt, delta, maxOffset),
         selectTeam: teamId => selectTeamAction($, rt, teamId, 'agent'),
         selectAgent: (teamId, agentId) => selectAgentAction($, rt, teamId, agentId),
         useServerDefaultNow: () => useServerDefaultAction($, rt),
@@ -1328,24 +1299,9 @@ export const register: Register = (on, options) => {
     })
   })
 
-  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (rt.barPicker === 'none' || !isEndpointActive(rt)) return next(e)
-    const activeTeamId = rt.activeTeamId || rt.selection?.teamId || rt.teams[0]?.teamId || ''
-    const total = rt.barPicker === 'team'
-      ? filterTeams(rt.teams, rt.barSearch).length
-      : filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, rt.barSearch).length
-    const maxOffset = Math.max(0, total - DROPDOWN_PAGE_SIZE)
-    if (maxOffset > 0 && e.by !== 0) {
-      await scrollBarListAction($, rt, e.by, maxOffset)
-    }
-    // Consume the scroll so the pinned top bar and search box never scroll out of view.
-    return {}
-  }).catch((_, e, next) => next(e))
-
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
-    const [ui, catalog, toggles] = await Promise.all([read($, uiAtom), read($, catalogAtom), read($, togglesAtom)])
-    const flags = effectiveFlags(rt.config, toggles)
-    if (rt.configured && flags.matchModelEndpoint && !ui.endpointMatched) return next(e)
+    const [ui, catalog] = await Promise.all([read($, uiAtom), read($, catalogAtom)])
+    if (rt.configured && !ui.endpointActive) return next(e)
     const label = sessionModeLabel(catalog.selection, ui.locale)
     if (!label) return next(e)
     return next({
@@ -1403,7 +1359,7 @@ export const register: Register = (on, options) => {
         },
         toggleMemoryExpand: itemKey => toggleMemoryExpandAction($, itemKey),
         toggleFlag: key => toggleFlagAction($, rt, key),
-        toggleAllowCurrentModel: () => toggleAllowCurrentModelAction($, rt, 'toggle').then(() => undefined),
+        toggleIgnoreCurrentModel: () => toggleIgnoreCurrentModelAction($, rt, 'toggle').then(() => undefined),
         closePane: () => $.ui.close({ id: PANE_ID }),
       },
     })

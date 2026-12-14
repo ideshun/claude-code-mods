@@ -15,13 +15,12 @@ import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 
 export const NONE_AGENT_VALUE = '__none__'
-export const DROPDOWN_PAGE_SIZE = 5
+const MAX_RENDERED_ITEMS = 50
 
 export type BarActions = {
   togglePicker: (picker: Exclude<AgentMemoryBarPicker, 'none'>) => Promise<void>
   closePicker: () => Promise<void>
   setBarSearch: (query: string) => Promise<void>
-  scrollList: (delta: number, maxOffset: number) => Promise<void>
   selectTeam: (teamId: string) => Promise<void>
   selectAgent: (teamId: string, agentId: string) => Promise<void>
   useServerDefaultNow: () => Promise<void>
@@ -175,17 +174,17 @@ export function renderAbovePromptBar({
 
   const picker = ui.barPicker ?? 'none'
   const barSearch = ui.barSearch ?? ''
-  const rawOffset = typeof ui.barScrollOffset === 'number' ? ui.barScrollOffset : 0
   const activeTeamId = ui.activeTeamId || catalog.selection?.teamId || catalog.teams[0]?.teamId || ''
   const activeTeam = catalog.teams.find(team => team.teamId === activeTeamId)
   const rawAgents = activeTeamId ? (catalog.agentsByTeam[activeTeamId] ?? []) : []
   const ownedAgents = rawAgents.filter(agent => agent.owned)
   const serverDefault = catalog.serverDefault
   const compact = e.props.bodyColumns < 72
-  const descMax = Math.max(14, Math.min(34, e.props.bodyColumns - 48))
+  // Proportional desktop fonts fit more chars than monospace bodyColumns; let rows use the full width.
+  const rowCharBudget = Math.max(56, Math.round(e.props.bodyColumns * 1.1))
 
   const teamTriggerText = activeTeam
-    ? truncate(activeTeam.name, compact ? 12 : 20)
+    ? truncate(activeTeam.name, compact ? 12 : 22)
     : ui.loading
       ? msg(locale, '加载中…', 'Loading…')
       : msg(locale, '暂无团队', 'No teams')
@@ -199,7 +198,7 @@ export function renderAbovePromptBar({
 
   // Never show def/default on the top Expert trigger button; show current/default right-aligned in dropdown rows.
   const agentTriggerText = catalog.selection
-    ? truncate(catalog.selection.agentName, compact ? 12 : 20)
+    ? truncate(catalog.selection.agentName, compact ? 12 : 22)
     : msg(locale, '不使用专家', 'No expert')
 
   const dotColor = ui.error !== ''
@@ -216,18 +215,11 @@ export function renderAbovePromptBar({
 
   const filteredTeams = picker === 'team' ? filterTeams(catalog.teams, barSearch) : []
   const filteredAgents = picker === 'agent' ? filterAgents(catalog, activeTeamId, barSearch) : []
-
-  const teamMaxOffset = Math.max(0, filteredTeams.length - DROPDOWN_PAGE_SIZE)
-  const teamOffset = Math.max(0, Math.min(rawOffset, teamMaxOffset))
-  const visibleTeams = filteredTeams.slice(teamOffset, teamOffset + DROPDOWN_PAGE_SIZE)
-
-  const agentMaxOffset = Math.max(0, filteredAgents.length - DROPDOWN_PAGE_SIZE)
-  const agentOffset = Math.max(0, Math.min(rawOffset, agentMaxOffset))
-  const visibleAgents = filteredAgents.slice(agentOffset, agentOffset + DROPDOWN_PAGE_SIZE)
+  const visibleTeams = filteredTeams.slice(0, MAX_RENDERED_ITEMS)
+  const visibleAgents = filteredAgents.slice(0, MAX_RENDERED_ITEMS)
 
   return (
     <Box flexDirection="column">
-      {/* Pinned Top Bar (never scrolls away while browsing dropdown list) */}
       <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
         <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={1}>
           <Text color={dotColor} size="caption">●</Text>
@@ -312,15 +304,15 @@ export function renderAbovePromptBar({
         </Box>
       </Box>
 
-      {/* Team Picker: pinned search bar + independently scrollable list window */}
+      {/* Team Picker: wider search input + scrollable full list */}
       {picker === 'team' && (
         <Box marginTop="xs" flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
-            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1} minWidth={42}>
               <Input
                 key="am:bar-search"
                 autoFocus
-                placeholder={msg(locale, '搜索团队…', 'Search teams…')}
+                placeholder={msg(locale, '输入团队名称或 ID 搜索，回车选首项…', 'Search teams by name or ID…')}
                 value={barSearch}
                 submitLabel="↵"
                 onInput={value => void actions.setBarSearch(value)}
@@ -377,15 +369,17 @@ export function renderAbovePromptBar({
                     alignItems="center"
                     gap="sm"
                   >
-                    <Button
-                      key={`am:bar-team:${team.teamId}`}
-                      plain
-                      onPress={() => actions.selectTeam(team.teamId)}
-                    >
-                      <Text size="footnote" weight={active ? 'semibold' : 'regular'}>
-                        {truncate(team.name, 40)}
-                      </Text>
-                    </Button>
+                    <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                      <Button
+                        key={`am:bar-team:${team.teamId}`}
+                        plain
+                        onPress={() => actions.selectTeam(team.teamId)}
+                      >
+                        <Text size="footnote" weight={active ? 'semibold' : 'regular'} wrap="truncate">
+                          {truncate(team.name, Math.max(36, rowCharBudget - (active || isDef ? 16 : 4)))}
+                        </Text>
+                      </Button>
+                    </Box>
                     {(active || isDef) && (
                       <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
                         {active && <Text color="success" size="caption" weight="medium">{msg(locale, '当前', 'current')}</Text>}
@@ -397,49 +391,28 @@ export function renderAbovePromptBar({
                 )
               })
             )}
-          </Box>
-
-          {filteredTeams.length > DROPDOWN_PAGE_SIZE && (
-            <Box flexDirection="row" justifyContent="space-between" alignItems="center" paddingX="xs">
+            {filteredTeams.length > visibleTeams.length && (
               <Text dimColor size="caption">
                 {msg(
                   locale,
-                  `第 ${teamOffset + 1}–${teamOffset + visibleTeams.length} 项 / 共 ${filteredTeams.length} 个团队（滚轮可翻页）`,
-                  `${teamOffset + 1}–${teamOffset + visibleTeams.length} of ${filteredTeams.length} teams · scroll list`,
+                  `已展示前 ${visibleTeams.length} / ${filteredTeams.length} 个团队，输入关键词可继续过滤`,
+                  `Showing ${visibleTeams.length} of ${filteredTeams.length} teams — type to filter`,
                 )}
               </Text>
-              <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
-                <Button
-                  key="am:bar-scroll-up"
-                  plain
-                  dimColor={teamOffset <= 0}
-                  onPress={() => actions.scrollList(-1, teamMaxOffset)}
-                >
-                  <Text size="caption">▲</Text>
-                </Button>
-                <Button
-                  key="am:bar-scroll-down"
-                  plain
-                  dimColor={teamOffset >= teamMaxOffset}
-                  onPress={() => actions.scrollList(1, teamMaxOffset)}
-                >
-                  <Text size="caption">▼</Text>
-                </Button>
-              </Box>
-            </Box>
-          )}
+            )}
+          </Box>
         </Box>
       )}
 
-      {/* Expert Picker: pinned search bar + independently scrollable list window */}
+      {/* Expert Picker: wider search input + scrollable full list */}
       {picker === 'agent' && (
         <Box marginTop="xs" flexDirection="column" gap="xs">
-          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs">
-            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" paddingX="xs" paddingY="xs">
+            <Box flexDirection="row" alignItems="center" gap="xs" flexGrow={1} minWidth={42}>
               <Input
                 key="am:bar-search"
                 autoFocus
-                placeholder={msg(locale, '搜索专家…', 'Search experts…')}
+                placeholder={msg(locale, '输入专家名称、简介或 ID 搜索…', 'Search experts by name, desc, ID…')}
                 value={barSearch}
                 submitLabel="↵"
                 onInput={value => void actions.setBarSearch(value)}
@@ -512,7 +485,11 @@ export function renderAbovePromptBar({
                 const { agent, teamId, teamName, crossTeam } = item
                 const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === teamId
                 const isDef = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === teamId
-                const desc = agent.description ? truncate(agent.description, descMax) : ''
+                const teamPrefix = crossTeam && teamName !== '' ? `${truncate(teamName, 14)} / ` : ''
+                const badgeReserve = (active && isDef) ? 18 : (active || isDef) ? 10 : 2
+                const nameText = truncate(agent.name, Math.max(40, rowCharBudget - badgeReserve - teamPrefix.length))
+                const descBudget = Math.max(0, rowCharBudget - badgeReserve - teamPrefix.length - nameText.length - 2)
+                const desc = agent.description && descBudget >= 8 ? truncate(agent.description, descBudget) : ''
                 return (
                   <Box
                     key={`am:row-agent:${teamId}:${agent.agentId}`}
@@ -521,21 +498,23 @@ export function renderAbovePromptBar({
                     alignItems="center"
                     gap="sm"
                   >
-                    <Button
-                      key={`am:bar-agent:${teamId}:${agent.agentId}`}
-                      plain
-                      onPress={() => actions.selectAgent(teamId, agent.agentId)}
-                    >
-                      {crossTeam && teamName !== '' && (
-                        <Text color="claude" size="caption">{`${truncate(teamName, 10)} / `}</Text>
-                      )}
-                      <Text size="footnote" weight={active ? 'semibold' : 'medium'}>
-                        {truncate(agent.name, 26)}
-                      </Text>
-                      {desc !== '' && (
-                        <Text dimColor size="caption">{`  ${desc}`}</Text>
-                      )}
-                    </Button>
+                    <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                      <Button
+                        key={`am:bar-agent:${teamId}:${agent.agentId}`}
+                        plain
+                        onPress={() => actions.selectAgent(teamId, agent.agentId)}
+                      >
+                        {teamPrefix !== '' && (
+                          <Text color="claude" size="caption">{teamPrefix}</Text>
+                        )}
+                        <Text size="footnote" weight={active ? 'semibold' : 'medium'} wrap="truncate">
+                          {nameText}
+                        </Text>
+                        {desc !== '' && (
+                          <Text dimColor size="caption" wrap="truncate">{`  ${desc}`}</Text>
+                        )}
+                      </Button>
+                    </Box>
                     {(active || isDef) && (
                       <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
                         {active && <Text color="success" size="caption" weight="medium">{msg(locale, '当前', 'current')}</Text>}
@@ -547,37 +526,16 @@ export function renderAbovePromptBar({
                 )
               })
             )}
-          </Box>
-
-          {filteredAgents.length > DROPDOWN_PAGE_SIZE && (
-            <Box flexDirection="row" justifyContent="space-between" alignItems="center" paddingX="xs">
+            {filteredAgents.length > visibleAgents.length && (
               <Text dimColor size="caption">
                 {msg(
                   locale,
-                  `第 ${agentOffset + 1}–${agentOffset + visibleAgents.length} 项 / 共 ${filteredAgents.length} 个专家（滚轮可翻页）`,
-                  `${agentOffset + 1}–${agentOffset + visibleAgents.length} of ${filteredAgents.length} experts · scroll list`,
+                  `已展示前 ${visibleAgents.length} / ${filteredAgents.length} 个专家，输入关键词可继续过滤`,
+                  `Showing ${visibleAgents.length} of ${filteredAgents.length} experts — type to filter`,
                 )}
               </Text>
-              <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
-                <Button
-                  key="am:bar-scroll-up"
-                  plain
-                  dimColor={agentOffset <= 0}
-                  onPress={() => actions.scrollList(-1, agentMaxOffset)}
-                >
-                  <Text size="caption">▲</Text>
-                </Button>
-                <Button
-                  key="am:bar-scroll-down"
-                  plain
-                  dimColor={agentOffset >= agentMaxOffset}
-                  onPress={() => actions.scrollList(1, agentMaxOffset)}
-                >
-                  <Text size="caption">▼</Text>
-                </Button>
-              </Box>
-            </Box>
-          )}
+            )}
+          </Box>
         </Box>
       )}
 

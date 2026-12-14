@@ -689,10 +689,9 @@ test('useServerDefault=false prefers local last selection and falls back to serv
   expect(next.text).toContain('当前专家：数据库团队 / PG专家')
 })
 
-test('dual-strategy endpoint match: direct baseUrl domain match and real-time refresh on model switch', {
-  options: { ...BASE_OPTIONS, hubUrl: 'https://memory.corp.example.com:8125', matchModelEndpoint: true },
+test('direct-mode requireMatchingBaseUrl checks ANTHROPIC_BASE_URL domain against hubUrl', {
+  options: { ...BASE_OPTIONS, hubUrl: 'https://memory.corp.example.com:8125', requireMatchingBaseUrl: true },
 }, async ($, on) => {
-  // 1) Direct baseUrl same-domain match works even with an ordinary model name.
   const hDomain = setupHarness(on, {
     model: () => 'claude-sonnet-4',
     env: { ANTHROPIC_BASE_URL: 'https://proxy.corp.example.com/claude-code/default' },
@@ -704,8 +703,8 @@ test('dual-strategy endpoint match: direct baseUrl domain match and real-time re
   await barDomain.unmount()
 })
 
-test('behind local gateway (magpie), hides card & pauses recall on non-matching model and refreshes on PostModelSwitch', {
-  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', matchModelEndpoint: true, modelMatchPatterns: 'memory-' },
+test('blacklist mode (default-show): ignores models matching ignoreModelPatterns and refreshes on PostModelSwitch', {
+  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', ignoreModelPatterns: 'deepseek/, auto/' },
 }, async ($, on) => {
   let activeModel = 'deepseek/deepseek-flash[1m]'
   const h = setupHarness(on, {
@@ -713,7 +712,7 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
     env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:18787/bili/http://127.0.0.1:3425' },
   })
 
-  // Starts on non-memory model behind 127.0.0.1 gateway: card hidden, zero Hub requests, zero prompt injection.
+  // Blacklisted model: card hidden, zero Hub requests, zero prompt injection.
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
   expect(h.httpCalls.length).toBe(0)
@@ -723,7 +722,7 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
   expect(await barHidden.find({ type: 'Text', text: /engine-default/ })).toBeDefined()
   await barHidden.unmount()
 
-  await $.prompt.submit(userPrompt('普通模型提问不应注入 Agent Memory'))
+  await $.prompt.submit(userPrompt('黑名单模型提问不应注入 Agent Memory'))
   expect(h.getLastContext()).toBeUndefined()
 
   // Switch model to memory-deepseek/deepseek-flash[1m] via PostModelSwitch -> card appears & syncs immediately.
@@ -749,10 +748,10 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
   expect(await barVisible.find({ key: 'am:agent' })).toBeDefined()
   await barVisible.unmount()
 
-  await $.prompt.submit(userPrompt('现在切换到 Memory 模型应该自动召回记忆'))
+  await $.prompt.submit(userPrompt('切回非黑名单模型应该自动召回记忆'))
   expect(h.getLastContext()?.join('\n')).toContain('<agent-memory ')
 
-  // Switch away to auto/dfmodel[1m] -> card hides immediately again.
+  // Switch to auto/dfmodel[1m] (blacklisted) -> card hides immediately again.
   activeModel = 'auto/dfmodel[1m]'
   await $.classic.PostModelSwitch({
     session_id: 'sess-1',
@@ -773,20 +772,10 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
   const barHiddenAgain = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   expect(await barHiddenAgain.find({ key: 'am:team' })).toBeUndefined()
   await barHiddenAgain.unmount()
-
-  // Disabling matchModelEndpoint via Pane toggle immediately activates the card on any model.
-  const pane = await $.ui.mount({ ...paneProps(), surface: 'desktop' })
-  await pane.press({ key: 'am:disable-endpoint-match' })
-  await h.flush()
-  await pane.unmount()
-
-  const barAlwaysOn = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
-  expect(await barAlwaysOn.find({ key: 'am:team' })).toBeDefined()
-  await barAlwaysOn.unmount()
 })
 
-test('supports 1-click allowlist (/expert allow) for opaque magpie model aliases like mythos-magpie-1529170053[1m]', {
-  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', matchModelEndpoint: true, modelMatchPatterns: 'memory-' },
+test('default-show behind magpie + 1-click ignore/unignore (/expert ignore) for opaque aliases', {
+  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125' },
 }, async ($, on) => {
   let activeModel = 'mythos-magpie-1529170053[1m]'
   const h = setupHarness(on, {
@@ -796,20 +785,12 @@ test('supports 1-click allowlist (/expert allow) for opaque magpie model aliases
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
 
-  // Before allowlisting: hidden on opaque magpie alias.
-  const barBefore = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
-  expect(await barBefore.find({ key: 'am:team' })).toBeUndefined()
-  await barBefore.unmount()
+  // Shown by default on opaque magpie alias!
+  const barDefault = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barDefault.find({ key: 'am:team' })).toBeDefined()
+  await barDefault.unmount()
 
-  // Allowlist current opaque model -> card immediately shows!
-  const allowRes = await $.command.run(expertCmd('allow'))
-  expect(allowRes.text).toContain('mythos-magpie-1529170053')
-  await h.flush()
-  const barAllowed = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
-  expect(await barAllowed.find({ key: 'am:team' })).toBeDefined()
-  await barAllowed.unmount()
-
-  // Switch to another opaque magpie model -> card hides immediately!
+  // Switch to another opaque magpie model and ignore it via /expert ignore -> hides card on that model only!
   activeModel = 'mythos-magpie-7504665738[1m]'
   await $.classic.PostModelSwitch({
     session_id: 'sess-1',
@@ -826,17 +807,42 @@ test('supports 1-click allowlist (/expert allow) for opaque magpie model aliases
     pricing: 'default',
   })
   await h.flush()
-  const barOther = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
-  expect(await barOther.find({ key: 'am:team' })).toBeUndefined()
-  await barOther.unmount()
+  const ignoreRes = await $.command.run(expertCmd('ignore'))
+  expect(ignoreRes.text).toContain('mythos-magpie-7504665738')
+  await h.flush()
+
+  const barIgnored = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barIgnored.find({ key: 'am:team' })).toBeUndefined()
+  await barIgnored.unmount()
+
+  // Switch back to mythos-magpie-1529170053[1m] -> card immediately shows again!
+  activeModel = 'mythos-magpie-1529170053[1m]'
+  await $.classic.PostModelSwitch({
+    session_id: 'sess-1',
+    transcript_path: '/tmp/t.jsonl',
+    cwd: '/',
+    from_model: 'mythos-magpie-7504665738[1m]',
+    to_model: activeModel,
+    requested_model: activeModel,
+    source: 'picker',
+    context_tokens: 0,
+    prompt_cache_warm: false,
+    cache_ttl: '5m',
+    estimated_cache_write_usd: 0,
+    pricing: 'default',
+  })
+  await h.flush()
+  const barBack = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barBack.find({ key: 'am:team' })).toBeDefined()
+  await barBack.unmount()
 })
 
-test('AbovePrompt keeps Team/Expert labels in wide mode, pins header & search, and scrolls only the 5-item agent list', {
+test('AbovePrompt renders full scrollable expert list without pagination and preserves full long expert names', {
   options: BASE_OPTIONS,
 }, async ($, on) => {
   const h = setupHarness(on, {
     extraDbAgents: [
-      { agent_id: 'a-3', name: 'Redis专家', description: '缓存与集群', owner_user_id: 'u-me' },
+      { agent_id: 'a-3', name: 'fe-cisdigital-cap-audit-center2', description: '审计中心前端专家仓库开发与排查', owner_user_id: 'u-me' },
       { agent_id: 'a-4', name: 'Kafka专家', description: '消息队列', owner_user_id: 'u-me' },
       { agent_id: 'a-5', name: 'Mongo专家', description: '文档数据库', owner_user_id: 'u-me' },
       { agent_id: 'a-6', name: 'ClickHouse专家', description: '列式分析', owner_user_id: 'u-me' },
@@ -853,20 +859,14 @@ test('AbovePrompt keeps Team/Expert labels in wide mode, pins header & search, a
   expect(agentBtn?.text).toContain('专家')
   expect(agentBtn?.text).not.toMatch(/def|default|默认/i)
 
-  // Open expert dropdown: 7 owned experts -> window shows first 5, hides 6th & 7th.
+  // Open expert dropdown: renders all 7 owned experts for native scrolling (no pagination bar),
+  // and keeps long names like fe-cisdigital-cap-audit-center2 intact without early ellipsis.
   await bar.press({ key: 'am:agent' })
   await h.flush()
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-6' })).toBeUndefined()
-  expect(await bar.find({ type: 'Text', text: /1–5.*7/ })).toBeDefined()
-
-  // Scroll down 1 row: top bar + search remain mounted, item #1 shifts out and #6 appears.
-  await bar.press({ key: 'am:bar-scroll-down' })
-  await h.flush()
-  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeUndefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-6' })).toBeDefined()
-  expect(await bar.find({ type: 'Text', text: /2–6.*7/ })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-scroll-down' })).toBeUndefined()
+  const longRow = await bar.find({ key: 'am:bar-agent:t-db:a-3' })
+  expect(longRow?.text).toContain('fe-cisdigital-cap-audit-center2')
   await bar.unmount()
 })
