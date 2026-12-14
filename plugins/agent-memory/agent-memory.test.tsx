@@ -1104,3 +1104,23 @@ test('falls back to injecting expert profile in prompt.submit context on turn 2 
   expect(ctx2).toContain('<session_context>')
   expect(ctx2).toContain('name: MySQL专家')
 })
+
+test('writeMemory defaults to true, skips <=4 char greetings, and writes back normal short prompts', { options: BASE_OPTIONS }, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // Greeting <= 4 chars is skipped.
+  await $.prompt.submit(userPrompt('hi'))
+  await $.turn.complete(completeEvent('Hello!'))
+  await h.flush()
+  expect(h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import')).length).toBe(0)
+
+  // Normal prompt >= 5 chars writes back to L0 automatically by default.
+  await $.prompt.submit(userPrompt('当前会话的上下文'))
+  await $.turn.complete(completeEvent('当前绑定的是 MySQL专家。'))
+  await h.flush()
+  const imports = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
+  expect(imports.length).toBe(1)
+  expect((imports[0]!.body.messages as unknown[]).length).toBe(2)
+})

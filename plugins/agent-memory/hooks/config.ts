@@ -98,7 +98,7 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     skillIndex: options.skillIndex !== false,
     enableTools: options.enableTools !== false,
     respectBindings: options.respectBindings !== false,
-    writeMemory: options.writeMemory === true,
+    writeMemory: options.writeMemory !== false,
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
     showSelectorBar: options.showSelectorBar !== false,

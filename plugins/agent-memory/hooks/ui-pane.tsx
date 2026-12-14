@@ -544,6 +544,12 @@ export function renderAgentMemoryPane({
               </Box>
             )}
 
+            {activitySummary !== '' && (
+              <Text dimColor size="caption" wrap="wrap">
+                {activitySummary}
+              </Text>
+            )}
+
             <Text dimColor size="caption">
               {memory.loading
                 ? msg(locale, `正在加载 ${memory.layer} 记忆…`, `Loading ${memory.layer} memories…`)

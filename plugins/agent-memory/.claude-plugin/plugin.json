@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, full expert system-prompt/L3/L2 injection, per-turn L1 recall, asset tools, memory browser, and write-back.",
   "license": "MIT",
   "author": {
@@ -112,7 +112,7 @@
       "type": "boolean",
       "title": "Write turns back to memory",
       "description": "Import completed turns back into the selected expert's L0 memory via chat-memory/import.",
-      "default": false
+      "default": true
     },
     "writeAssistant": {
       "type": "boolean",

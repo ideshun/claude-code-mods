@@ -1359,7 +1359,7 @@ export const register: Register = (on, options) => {
     const gen = rt.generation
 
     if (flags.writeMemory) {
-      if (userText.length < 20) {
+      if (userText.length < 5) {
         const now = await $.clock.now()
         await update($, activityAtom, prev => ({
           ...prev,
