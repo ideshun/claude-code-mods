@@ -334,19 +334,13 @@ export function renderAbovePromptBar({
             </Button>
           </Box>
 
-          {ui.pendingPrompt.trim() !== '' && (
+          {ui.pendingPrompt.trim() !== '' && !ui.pendingPromptAutoSend && (
             <Text dimColor size="caption" wrap="truncate">
-              {ui.pendingPromptAutoSend
-                ? msg(
-                  locale,
-                  `待发消息：「${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 28 : 54)}」`,
-                  `Pending: "${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 28 : 54)}"`,
-                )
-                : msg(
-                  locale,
-                  `待发消息（含附件或 @引用，选择后请按回车发送）：「${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 20 : 38)}」`,
-                  `Pending (has attachment/@mention — press Enter after choosing): "${truncate(ui.pendingPrompt.replace(/\s+/g, ' ').trim(), compact ? 20 : 38)}"`,
-                )}
+              {msg(
+                locale,
+                '当前消息含附件或 @引用，选择后请按回车发送',
+                'Message has attachment/@mention — press Enter after choosing',
+              )}
             </Text>
           )}
 
@@ -358,17 +352,11 @@ export function renderAbovePromptBar({
                 onPress={() => actions.confirmAndSend()}
               >
                 <Text size="footnote" weight="medium">
-                  {ui.pendingPromptAutoSend
-                    ? msg(
-                      locale,
-                      `✓ 关联「${truncate(catalog.selection.agentName, compact ? 14 : 22)}」并发送`,
-                      `✓ Connect "${truncate(catalog.selection.agentName, compact ? 14 : 22)}" & Send`,
-                    )
-                    : msg(
-                      locale,
-                      `✓ 关联「${truncate(catalog.selection.agentName, compact ? 14 : 22)}」`,
-                      `✓ Connect "${truncate(catalog.selection.agentName, compact ? 14 : 22)}"`,
-                    )}
+                  {msg(
+                    locale,
+                    `关联「${truncate(catalog.selection.agentName, compact ? 14 : 26)}」（推荐）`,
+                    `Connect "${truncate(catalog.selection.agentName, compact ? 14 : 26)}" (Recommended)`,
+                  )}
                 </Text>
               </Button>
             )}
@@ -387,9 +375,7 @@ export function renderAbovePromptBar({
               onPress={() => actions.skipAndSend()}
             >
               <Text size="footnote">
-                {ui.pendingPromptAutoSend
-                  ? msg(locale, '不关联（仅普通对话）并发送', 'Skip (Plain Chat) & Send')
-                  : msg(locale, '不关联（仅普通对话）', 'Skip (Plain Chat)')}
+                {msg(locale, '不关联（普通对话）', 'Skip (Plain Chat)')}
               </Text>
             </Button>
           </Box>

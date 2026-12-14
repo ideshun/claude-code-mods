@@ -1362,8 +1362,8 @@ export const register: Register = (on, options) => {
       return {
         drop: msg(
           rt.locale,
-          '请在输入框上方选择是否关联 Agent Memory 团队资产（点击「关联并发送」「切换专家」或「不关联并发送」，本次未消耗模型调用）。',
-          'Choose above whether to connect Agent Memory team assets (Connect, Switch Expert, or Skip for plain chat — no model tokens spent).',
+          '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
+          'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
         ),
       }
     }
