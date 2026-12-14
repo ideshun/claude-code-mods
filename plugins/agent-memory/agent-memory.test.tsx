@@ -78,6 +78,7 @@ type HarnessConfig = {
   env?: Readonly<Record<string, string>>
   failRecall?: boolean
   failBindings?: boolean
+  extraDbAgents?: Array<{ agent_id: string; name: string; description: string; owner_user_id: string }>
   serverDefault?: { team_id: string; agent_id: string; task_id?: string } | null
 }
 
@@ -174,6 +175,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
               { agent_id: 'a-mysql', name: 'MySQL专家', description: 'InnoDB 与慢查询', owner_user_id: 'u-me' },
               { agent_id: 'a-other', name: '他人的专家', description: '无权使用', owner_user_id: 'u-bob' },
               { agent_id: 'a-pg', name: 'PG专家', description: 'PostgreSQL 架构', owner_user_id: 'u-me' },
+              ...(cfg.extraDbAgents ?? []),
             ],
           }),
         }
@@ -781,4 +783,44 @@ test('behind local gateway (magpie), hides card & pauses recall on non-matching 
   const barAlwaysOn = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   expect(await barAlwaysOn.find({ key: 'am:team' })).toBeDefined()
   await barAlwaysOn.unmount()
+})
+
+test('AbovePrompt keeps Team/Expert labels in wide mode, pins header & search, and scrolls only the 5-item agent list', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    extraDbAgents: [
+      { agent_id: 'a-3', name: 'Redis专家', description: '缓存与集群', owner_user_id: 'u-me' },
+      { agent_id: 'a-4', name: 'Kafka专家', description: '消息队列', owner_user_id: 'u-me' },
+      { agent_id: 'a-5', name: 'Mongo专家', description: '文档数据库', owner_user_id: 'u-me' },
+      { agent_id: 'a-6', name: 'ClickHouse专家', description: '列式分析', owner_user_id: 'u-me' },
+      { agent_id: 'a-7', name: 'ES专家', description: '全文检索', owner_user_id: 'u-me' },
+    ],
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const bar = await $.ui.mount({ ...abovePromptProps({ bodyColumns: 100 }), surface: 'desktop' })
+  // Wide mode preserves Team & Expert labels on the top triggers, without def/default.
+  expect((await bar.find({ key: 'am:team' }))?.text).toContain('团队')
+  const agentBtn = await bar.find({ key: 'am:agent' })
+  expect(agentBtn?.text).toContain('专家')
+  expect(agentBtn?.text).not.toMatch(/def|default|默认/i)
+
+  // Open expert dropdown: 7 owned experts -> window shows first 5, hides 6th & 7th.
+  await bar.press({ key: 'am:agent' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-6' })).toBeUndefined()
+  expect(await bar.find({ type: 'Text', text: /1–5.*7/ })).toBeDefined()
+
+  // Scroll down 1 row: top bar + search remain mounted, item #1 shifts out and #6 appears.
+  await bar.press({ key: 'am:bar-scroll-down' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeUndefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-6' })).toBeDefined()
+  expect(await bar.find({ type: 'Text', text: /2–6.*7/ })).toBeDefined()
+  await bar.unmount()
 })

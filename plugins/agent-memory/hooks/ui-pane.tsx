@@ -417,7 +417,6 @@ export function renderAgentMemoryPane({
                           plain
                           onPress={() => actions.selectAgent(activeTeamId, agent.agentId)}
                         >
-                          <Text color={active ? 'success' : 'subtle'} size="caption">{active ? '● ' : '○ '}</Text>
                           <Text size="footnote" weight={active ? 'semibold' : 'medium'}>{truncate(agent.name, 26)}</Text>
                           {desc !== '' && (
                             <Text dimColor size="caption">{`  ${desc}`}</Text>
@@ -425,7 +424,8 @@ export function renderAgentMemoryPane({
                         </Button>
                         {(active || isDefault) && (
                           <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
-                            {active && <Text color="success" size="caption">{msg(locale, '当前', 'current')}</Text>}
+                            {active && <Text color="success" size="caption" weight="medium">{msg(locale, '当前', 'current')}</Text>}
+                            {active && isDefault && <Text dimColor size="caption">·</Text>}
                             {isDefault && <Text color="claude" size="caption">{msg(locale, '默认', 'default')}</Text>}
                           </Box>
                         )}

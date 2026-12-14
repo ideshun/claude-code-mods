@@ -22,6 +22,7 @@ export const initialUiState: AgentMemoryUiState = {
   search: '',
   barPicker: 'none',
   barSearch: '',
+  barScrollOffset: 0,
   currentModel: '',
   currentBaseUrl: '',
   endpointMatched: true,

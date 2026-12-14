@@ -51,15 +51,22 @@ import {
 } from './state'
 import { executeAssetTool, FULL_TOOL_NAMES, registerAssetTools } from './tools'
 import type { ToolScope } from './tools'
-import { renderAbovePromptBar, sessionModeLabel, supportsAbovePrompt } from './ui-bar'
+import {
+  DROPDOWN_PAGE_SIZE,
+  filterAgents,
+  filterTeams,
+  renderAbovePromptBar,
+  sessionModeLabel,
+  supportsAbovePrompt,
+} from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v4' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v4' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v4' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v4' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v4' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v4' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v5' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v5' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v5' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v5' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v5' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v5' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
@@ -85,6 +92,9 @@ type Runtime = {
   locale: 'zh' | 'en'
   currentSessionId: string
   activeTeamId: string
+  barPicker: AgentMemoryBarPicker
+  barSearch: string
+  barScrollOffset: number
   teams: AgentMemoryTeam[]
   agentsByTeam: Record<string, AgentMemoryAgent[]>
   selection: AgentMemorySelection | null
@@ -203,8 +213,13 @@ async function refreshEndpointContext(
     endpointMatched: verdict.matched,
     endpointReason: verdict.detail,
     proxyWarning,
-    ...(!verdict.matched ? { barPicker: 'none' as const, barSearch: '' } : {}),
+    ...(!verdict.matched ? { barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 } : {}),
   }))
+  if (!verdict.matched) {
+    rt.barPicker = 'none'
+    rt.barSearch = ''
+    rt.barScrollOffset = 0
+  }
 
   safeInvalidateUi($)
 
@@ -267,6 +282,9 @@ async function applySelection(
   rt.selection = stamped
   rt.bindings = null
   rt.activeTeamId = stamped.teamId
+  rt.barPicker = 'none'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: stamped, bindings: null }))
   await update($, uiAtom, prev => ({
@@ -274,6 +292,7 @@ async function applySelection(
     activeTeamId: stamped.teamId,
     barPicker: 'none' as const,
     barSearch: '',
+    barScrollOffset: 0,
     error: '',
   }))
   await update($, memoryAtom, () => initialMemoryState)
@@ -513,10 +532,15 @@ async function selectTeamAction(
   nextBarPicker?: AgentMemoryBarPicker,
 ) {
   rt.activeTeamId = teamId
+  if (nextBarPicker !== undefined) {
+    rt.barPicker = nextBarPicker
+    rt.barSearch = ''
+    rt.barScrollOffset = 0
+  }
   await update($, uiAtom, prev => ({
     ...prev,
     activeTeamId: teamId,
-    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '' } : {}),
+    ...(nextBarPicker !== undefined ? { barPicker: nextBarPicker, barSearch: '', barScrollOffset: 0 } : {}),
     error: '',
   }))
   try {
@@ -534,10 +558,14 @@ async function toggleBarPickerAction(
 ) {
   const prevUi = await read($, uiAtom)
   const nextPicker: AgentMemoryBarPicker = prevUi.barPicker === picker ? 'none' : picker
+  rt.barPicker = nextPicker
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
   await update($, uiAtom, prev => ({
     ...prev,
     barPicker: nextPicker,
     barSearch: '',
+    barScrollOffset: 0,
   }))
   if (nextPicker === 'agent' && rt.activeTeamId !== '' && !(rt.agentsByTeam[rt.activeTeamId]?.length)) {
     try {
@@ -548,12 +576,26 @@ async function toggleBarPickerAction(
   }
 }
 
-async function closeBarPickerAction($: EngineInterface) {
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
+async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
+  rt.barPicker = 'none'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
 }
 
-async function setBarSearchAction($: EngineInterface, query: string) {
-  await update($, uiAtom, prev => ({ ...prev, barSearch: query }))
+async function setBarSearchAction($: EngineInterface, rt: Runtime, query: string) {
+  rt.barSearch = query
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, barSearch: query, barScrollOffset: 0 }))
+}
+
+async function scrollBarListAction($: EngineInterface, rt: Runtime, delta: number, maxOffset: number) {
+  const step = delta > 0 ? Math.max(1, Math.round(delta)) : delta < 0 ? Math.min(-1, Math.round(delta)) : 0
+  if (step === 0) return
+  const nextOffset = Math.max(0, Math.min(maxOffset, rt.barScrollOffset + step))
+  if (nextOffset === rt.barScrollOffset) return
+  rt.barScrollOffset = nextOffset
+  await update($, uiAtom, prev => ({ ...prev, barScrollOffset: nextOffset }))
 }
 
 async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string, agentId: string) {
@@ -593,14 +635,20 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   await clearSessionSelection($, sessionId)
   rt.selection = null
   rt.bindings = null
+  rt.barPicker = 'none'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
   rt.lastInjectionKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, bindings: null }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '' }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
   await update($, memoryAtom, () => initialMemoryState)
 }
 
 async function openPaneAction($: EngineInterface, rt: Runtime, tab: 'experts' | 'memory' | 'diagnostics') {
-  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '' }))
+  rt.barPicker = 'none'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({ ...prev, tab, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
   await $.ui.open({ id: PANE_ID, title: 'Agent Memory', focus: true, closeOnEscape: true })
   if (tab === 'memory') {
     const mem = await read($, memoryAtom)
@@ -726,6 +774,9 @@ export const register: Register = (on, options) => {
     locale: 'zh',
     currentSessionId: '',
     activeTeamId: '',
+    barPicker: 'none',
+    barSearch: '',
+    barScrollOffset: 0,
     teams: [],
     agentsByTeam: {},
     selection: null,
@@ -751,6 +802,9 @@ export const register: Register = (on, options) => {
     const gen = ++rt.generation
     rt.ended = false
     rt.currentSessionId = await $.session.id()
+    rt.barPicker = 'none'
+    rt.barSearch = ''
+    rt.barScrollOffset = 0
     rt.lastUserText = ''
     rt.lastInjectionKey = ''
     rt.turnTools = []
@@ -871,6 +925,9 @@ export const register: Register = (on, options) => {
     rt.ended = true
     rt.currentSessionId = ''
     rt.activeTeamId = ''
+    rt.barPicker = 'none'
+    rt.barSearch = ''
+    rt.barScrollOffset = 0
     rt.teams = []
     rt.agentsByTeam = {}
     rt.selection = null
@@ -1217,8 +1274,9 @@ export const register: Register = (on, options) => {
       toggles,
       actions: {
         togglePicker: picker => toggleBarPickerAction($, rt, picker),
-        closePicker: () => closeBarPickerAction($),
-        setBarSearch: query => setBarSearchAction($, query),
+        closePicker: () => closeBarPickerAction($, rt),
+        setBarSearch: query => setBarSearchAction($, rt, query),
+        scrollList: (delta, maxOffset) => scrollBarListAction($, rt, delta, maxOffset),
         selectTeam: teamId => selectTeamAction($, rt, teamId, 'agent'),
         selectAgent: (teamId, agentId) => selectAgentAction($, rt, teamId, agentId),
         useServerDefaultNow: () => useServerDefaultAction($, rt),
@@ -1228,6 +1286,20 @@ export const register: Register = (on, options) => {
       },
     })
   })
+
+  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (rt.barPicker === 'none' || !isEndpointActive(rt)) return next(e)
+    const activeTeamId = rt.activeTeamId || rt.selection?.teamId || rt.teams[0]?.teamId || ''
+    const total = rt.barPicker === 'team'
+      ? filterTeams(rt.teams, rt.barSearch).length
+      : filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, rt.barSearch).length
+    const maxOffset = Math.max(0, total - DROPDOWN_PAGE_SIZE)
+    if (maxOffset > 0 && e.by !== 0) {
+      await scrollBarListAction($, rt, e.by, maxOffset)
+    }
+    // Consume the scroll so the pinned top bar and search box never scroll out of view.
+    return {}
+  }).catch((_, e, next) => next(e))
 
   on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
     const [ui, catalog, toggles] = await Promise.all([read($, uiAtom), read($, catalogAtom), read($, togglesAtom)])

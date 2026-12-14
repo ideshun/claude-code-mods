@@ -150,6 +150,7 @@ export type AgentMemoryUiState = {
   search: string
   barPicker: AgentMemoryBarPicker
   barSearch: string
+  barScrollOffset: number
   currentModel: string
   currentBaseUrl: string
   endpointMatched: boolean
