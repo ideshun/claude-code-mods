@@ -66,6 +66,9 @@ export type PaneActions = {
   importLocalSessions: () => Promise<void>
   toggleFlag: (key: keyof AgentMemoryRuntimeToggles) => Promise<void>
   toggleIgnoreCurrentModel: () => Promise<void>
+  setWorkspaceDraft: (value: string) => Promise<void>
+  addWorkspaceRule: (list: 'allow' | 'ignore', entry?: string) => Promise<void>
+  removeWorkspaceRule: (list: 'allow' | 'ignore', entry?: string) => Promise<void>
   closePane: () => Promise<void>
 }
 
@@ -319,14 +322,42 @@ export function renderAgentMemoryPane({
         {!ui.endpointActive && (
           <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
             <Text color="warning" size="caption" wrap="wrap">
-              {msg(
-                locale,
-                `当前模型在忽略名单中或端点未匹配（${ui.endpointReason}），输入框上方卡片与记忆注入已暂停。`,
-                `Current model is ignored or endpoint mismatched (${ui.endpointReason}). Card and recall are paused.`,
-              )}
+              {ui.endpointReason.startsWith('workspace-ignored:')
+                ? msg(
+                  locale,
+                  `当前目录命中忽略清单（${ui.endpointReason.slice('workspace-ignored:'.length)}），已跳过 Memory Hub 并隐藏卡片。`,
+                  `Current workspace is in the ignorelist (${ui.endpointReason.slice('workspace-ignored:'.length)}); Memory Hub and card are paused.`,
+                )
+                : ui.endpointReason.startsWith('workspace-not-allowed:')
+                  ? msg(
+                    locale,
+                    '当前目录不在启用清单内，已跳过 Memory Hub 并隐藏卡片。',
+                    'Current workspace is not in the allowlist; Memory Hub and card are paused.',
+                  )
+                  : msg(
+                    locale,
+                    `当前模型在忽略名单中或端点未匹配（${ui.endpointReason}），输入框上方卡片与记忆注入已暂停。`,
+                    `Current model is ignored or endpoint mismatched (${ui.endpointReason}). Card and recall are paused.`,
+                  )}
             </Text>
             <Box flexDirection="row" gap={1} flexWrap="wrap">
-              {ui.currentModel !== '' && (
+              {ui.endpointReason.startsWith('workspace-not-allowed:') && ui.currentWorkspace !== '' && (
+                <Button
+                  key="am:banner-allow-current-ws"
+                  variant="primary"
+                  label={msg(locale, '将当前目录加入启用清单', 'Add current workspace to allowlist')}
+                  onPress={() => actions.addWorkspaceRule('allow', ui.currentWorkspace)}
+                />
+              )}
+              {ui.endpointReason.startsWith('workspace-ignored:') && ui.currentWorkspace !== '' && (
+                <Button
+                  key="am:banner-unignore-current-ws"
+                  variant="primary"
+                  label={msg(locale, '从忽略清单移出当前目录', 'Remove current workspace from ignorelist')}
+                  onPress={() => actions.removeWorkspaceRule('ignore', ui.endpointReason.slice('workspace-ignored:'.length))}
+                />
+              )}
+              {!ui.endpointReason.startsWith('workspace-') && ui.currentModel !== '' && (
                 <Button
                   key="am:unignore-current-model"
                   variant="primary"
@@ -334,7 +365,7 @@ export function renderAgentMemoryPane({
                   onPress={() => actions.toggleIgnoreCurrentModel()}
                 />
               )}
-              {flags.requireMatchingBaseUrl && (
+              {!ui.endpointReason.startsWith('workspace-') && flags.requireMatchingBaseUrl && (
                 <Button
                   key="am:disable-baseurl-match"
                   variant="secondary"
@@ -1063,6 +1094,7 @@ export function renderAgentMemoryPane({
           </Text>
         )}
         <Text dimColor size="caption">{`User Key: ${config.userKey ? keyHintOf(config.userKey) : '(未配置 / unset)'}`}</Text>
+        <Text dimColor size="caption">{`Workspace: ${ui.currentWorkspace || '(未知 / unknown)'}`}</Text>
         <Text dimColor size="caption">{`Model: ${ui.currentModel || '(未知 / unknown)'}`}</Text>
         <Text dimColor size="caption">{`ANTHROPIC_BASE_URL: ${ui.currentBaseUrl || '(未设置 / unset)'}`}</Text>
         <Text dimColor size="caption">
@@ -1072,8 +1104,8 @@ export function renderAgentMemoryPane({
         </Text>
         <Text color={ui.endpointActive ? 'success' : 'warning'} size="caption" wrap="wrap">
           {ui.endpointActive
-            ? msg(locale, '模型状态：已启用（默认显示，黑名单内的模型才隐藏）', 'Model status: active (shown by default unless blacklisted)')
-            : msg(locale, `模型状态：已忽略，卡片与注入暂停（${ui.endpointReason}）`, `Model status: ignored (${ui.endpointReason})`)}
+            ? msg(locale, '启用状态：已启用（走 Memory Hub 并显示卡片）', 'Activation status: active (Memory Hub & card enabled)')
+            : msg(locale, `启用状态：已暂停（${ui.endpointReason}）`, `Activation status: paused (${ui.endpointReason})`)}
         </Text>
         {ui.ignoredModels.length > 0 && (
           <Text dimColor size="caption" wrap="wrap">
@@ -1102,6 +1134,224 @@ export function renderAgentMemoryPane({
           </Text>
         )}
       </Box>
+
+      {(() => {
+        const wsCur = ui.currentWorkspace
+        const wsParent = wsCur.includes('/') ? wsCur.slice(0, wsCur.lastIndexOf('/')) : ''
+        const wsParentName = wsParent.split('/').filter(Boolean).pop() ?? ''
+        const hasParent = wsParent !== '' && wsParent !== '/Users' && wsParent !== '/home'
+        const runtimeAllowLower = new Set(ui.allowedWorkspaces.map(r => r.toLowerCase()))
+        const runtimeIgnoreLower = new Set(ui.ignoredWorkspaces.map(r => r.toLowerCase()))
+        const staticAllow = config.allowedWorkspaces
+        const staticIgnore = config.ignoredWorkspaces
+        const combinedAllowCount = staticAllow.length + ui.allowedWorkspaces.length
+        const curInRuntimeAllow = wsCur !== '' && runtimeAllowLower.has(wsCur.toLowerCase())
+        const curInRuntimeIgnore = wsCur !== '' && runtimeIgnoreLower.has(wsCur.toLowerCase())
+        const selectableDirs = ui.knownWorkspaces.filter(
+          dir => !runtimeAllowLower.has(dir.toLowerCase()) && !runtimeIgnoreLower.has(dir.toLowerCase()),
+        )
+
+        return (
+          <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
+            <Text bold size="caption">
+              {msg(locale, '工作空间启用 / 忽略清单（黑白名单）', 'Workspace Allowlist / Ignorelist')}
+            </Text>
+            <Text dimColor size="caption" wrap="wrap">
+              {combinedAllowCount === 0
+                ? msg(
+                  locale,
+                  '启用清单为空：默认全部目录走 Memory Hub；加入忽略清单的目录将不走 Hub 且隐藏卡片。',
+                  'Allowlist empty: all workspaces enabled by default; ignored workspaces skip Memory Hub and hide the card.',
+                )
+                : msg(
+                  locale,
+                  '已配置启用清单：仅匹配启用清单的目录走 Memory Hub 并显示卡片（忽略清单始终优先）。',
+                  'Allowlist active: only matching workspaces use Memory Hub and show the card (ignorelist always wins).',
+                )}
+            </Text>
+
+            {wsCur !== '' && (
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
+                {curInRuntimeAllow ? (
+                  <Button
+                    key="am:ws-unallow-cur"
+                    variant="secondary"
+                    label={msg(locale, '移出启用清单（当前目录）', 'Remove current from allowlist')}
+                    onPress={() => actions.removeWorkspaceRule('allow', wsCur)}
+                  />
+                ) : (
+                  <Button
+                    key="am:ws-allow-cur"
+                    variant="primary"
+                    label={msg(locale, '加入启用清单（当前目录）', 'Allow current workspace')}
+                    onPress={() => actions.addWorkspaceRule('allow', wsCur)}
+                  />
+                )}
+                {curInRuntimeIgnore ? (
+                  <Button
+                    key="am:ws-unignore-cur"
+                    variant="secondary"
+                    label={msg(locale, '移出忽略清单（当前目录）', 'Unignore current workspace')}
+                    onPress={() => actions.removeWorkspaceRule('ignore', wsCur)}
+                  />
+                ) : (
+                  <Button
+                    key="am:ws-ignore-cur"
+                    variant="secondary"
+                    label={msg(locale, '加入忽略清单（当前目录）', 'Ignore current workspace')}
+                    onPress={() => actions.addWorkspaceRule('ignore', wsCur)}
+                  />
+                )}
+                {hasParent && wsParentName !== '' && (
+                  <Button
+                    key="am:ws-allow-parent"
+                    plain
+                    label={msg(locale, `+ 启用父目录 (${truncate(wsParentName, 18)})`, `+ Allow parent (${truncate(wsParentName, 18)})`)}
+                    onPress={() => actions.addWorkspaceRule('allow', wsParent)}
+                  />
+                )}
+              </Box>
+            )}
+
+            {Input && (
+              <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+                <Input
+                  key="am:ws-rule-input"
+                  value={ui.workspaceDraft}
+                  placeholder={msg(locale, '输入目录路径、文件夹名或通配符（如 fe-*）', 'Path, folder name, or pattern (e.g. fe-*)')}
+                  submitLabel={msg(locale, '+ 启用', '+ Allow')}
+                  onInput={value => void actions.setWorkspaceDraft(value)}
+                  onSubmit={value => {
+                    if (value.trim() !== '') void actions.addWorkspaceRule('allow', value)
+                  }}
+                />
+                <Button
+                  key="am:ws-add-allow-draft"
+                  variant="secondary"
+                  label={msg(locale, '+ 加入启用', '+ Allow')}
+                  onPress={() => {
+                    if (ui.workspaceDraft.trim() !== '') return actions.addWorkspaceRule('allow', ui.workspaceDraft)
+                    return Promise.resolve()
+                  }}
+                />
+                <Button
+                  key="am:ws-add-ignore-draft"
+                  variant="secondary"
+                  label={msg(locale, '+ 加入忽略', '+ Ignore')}
+                  onPress={() => {
+                    if (ui.workspaceDraft.trim() !== '') return actions.addWorkspaceRule('ignore', ui.workspaceDraft)
+                    return Promise.resolve()
+                  }}
+                />
+              </Box>
+            )}
+
+            <Box flexDirection="column">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Text bold size="caption">
+                  {msg(locale, `启用清单 (${combinedAllowCount})`, `Allowlist (${combinedAllowCount})`)}
+                </Text>
+                {ui.allowedWorkspaces.length > 0 && (
+                  <Button
+                    key="am:ws-clear-allow"
+                    plain
+                    label={msg(locale, '清空', 'Clear')}
+                    onPress={() => actions.removeWorkspaceRule('allow', 'all')}
+                  />
+                )}
+              </Box>
+              {combinedAllowCount === 0 && (
+                <Text dimColor size="caption">{msg(locale, '  （空 — 默认全部工作空间启用）', '  (empty — all workspaces enabled)')}</Text>
+              )}
+              {staticAllow.map((rule, idx) => (
+                <Text key={`am:ws-static-allow:${idx}`} dimColor size="caption">
+                  {`  ✓ ${rule} ${msg(locale, '(Settings)', '(Settings)')}`}
+                </Text>
+              ))}
+              {ui.allowedWorkspaces.map((rule, idx) => (
+                <Box key={`am:ws-allow:${idx}`} flexDirection="row" justifyContent="space-between" alignItems="center">
+                  <Text color="success" size="caption">{`  ✓ ${truncate(rule, 48)}`}</Text>
+                  <Button
+                    key={`am:ws-rm-allow:${idx}`}
+                    plain
+                    label="✕"
+                    onPress={() => actions.removeWorkspaceRule('allow', rule)}
+                  />
+                </Box>
+              ))}
+            </Box>
+
+            <Box flexDirection="column">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Text bold size="caption">
+                  {msg(
+                    locale,
+                    `忽略清单 (${staticIgnore.length + ui.ignoredWorkspaces.length})`,
+                    `Ignorelist (${staticIgnore.length + ui.ignoredWorkspaces.length})`,
+                  )}
+                </Text>
+                {ui.ignoredWorkspaces.length > 0 && (
+                  <Button
+                    key="am:ws-clear-ignore"
+                    plain
+                    label={msg(locale, '清空', 'Clear')}
+                    onPress={() => actions.removeWorkspaceRule('ignore', 'all')}
+                  />
+                )}
+              </Box>
+              {staticIgnore.length + ui.ignoredWorkspaces.length === 0 && (
+                <Text dimColor size="caption">{msg(locale, '  （空）', '  (empty)')}</Text>
+              )}
+              {staticIgnore.map((rule, idx) => (
+                <Text key={`am:ws-static-ignore:${idx}`} dimColor size="caption">
+                  {`  ⊘ ${rule} ${msg(locale, '(Settings)', '(Settings)')}`}
+                </Text>
+              ))}
+              {ui.ignoredWorkspaces.map((rule, idx) => (
+                <Box key={`am:ws-ignore:${idx}`} flexDirection="row" justifyContent="space-between" alignItems="center">
+                  <Text color="warning" size="caption">{`  ⊘ ${truncate(rule, 48)}`}</Text>
+                  <Button
+                    key={`am:ws-rm-ignore:${idx}`}
+                    plain
+                    label="✕"
+                    onPress={() => actions.removeWorkspaceRule('ignore', rule)}
+                  />
+                </Box>
+              ))}
+            </Box>
+
+            {selectableDirs.length > 0 && (
+              <Box flexDirection="column">
+                <Text bold size="caption">
+                  {msg(locale, '选择目录 / 工作空间（最近与同级目录）', 'Pick directory / workspace (recent & siblings)')}
+                </Text>
+                {selectableDirs.slice(0, 8).map((dir, idx) => {
+                  const shortName = dir.split('/').filter(Boolean).pop() ?? dir
+                  return (
+                    <Box key={`am:ws-pick:${idx}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                      <Text dimColor size="caption">{`  ${truncate(shortName, 22)} · ${truncate(dir, 36)}`}</Text>
+                      <Box flexDirection="row" gap={1}>
+                        <Button
+                          key={`am:ws-pick-allow:${idx}`}
+                          plain
+                          label={msg(locale, '+启用', '+Allow')}
+                          onPress={() => actions.addWorkspaceRule('allow', dir)}
+                        />
+                        <Button
+                          key={`am:ws-pick-ignore:${idx}`}
+                          plain
+                          label={msg(locale, '+忽略', '+Ignore')}
+                          onPress={() => actions.addWorkspaceRule('ignore', dir)}
+                        />
+                      </Box>
+                    </Box>
+                  )
+                })}
+              </Box>
+            )}
+          </Box>
+        )
+      })()}
 
       <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap={1}>
         <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">

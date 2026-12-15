@@ -70,9 +70,10 @@ import {
   kernelBaseOf,
   normalizeConfig,
   normalizeModelId,
+  normalizeWorkspaceRule,
   resolveLocale,
 } from './config'
-import type { AgentMemoryConfig } from './config'
+import type { ActivationContext, AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 import {
   buildDynamicRecallContext,
@@ -90,7 +91,9 @@ import {
   initialTogglesState,
   initialUiState,
   loadPersistedState,
+  saveAllowedWorkspaces,
   saveIgnoredModels,
+  saveIgnoredWorkspaces,
   saveRuntimeToggles,
   saveSessionSelection,
 } from './state'
@@ -106,13 +109,13 @@ import {
 } from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v8' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v8' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v8' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v8' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v8' })
-const assetsAtom = atom({ plugin: 'agent-memory', key: 'assets' } as const, initialAssetsState, { shape: 'am-v8' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v8' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v9' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v9' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v9' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v9' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v9' })
+const assetsAtom = atom({ plugin: 'agent-memory', key: 'assets' } as const, initialAssetsState, { shape: 'am-v9' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v9' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
@@ -140,8 +143,12 @@ type Runtime = {
   isInteractive: boolean
   surfaceObserved: boolean
   currentSessionId: string
+  homeDir: string
   workspaceKey: string
   projectName: string
+  allowedWorkspaces: string[]
+  ignoredWorkspaces: string[]
+  knownWorkspaces: string[]
   firstTurnConfirmed: boolean
   sessionSkipped: boolean
   pendingPrompt: string
@@ -317,6 +324,63 @@ function safeInvalidatePromptContext($: EngineInterface) {
   }
 }
 
+function activationCtx(rt: Runtime): ActivationContext {
+  return {
+    workspacePath: rt.workspaceKey,
+    homeDir: rt.homeDir,
+    allowedWorkspaces: rt.allowedWorkspaces,
+    ignoredWorkspaces: rt.ignoredWorkspaces,
+  }
+}
+
+function parentDirOf(rawPath: string): string {
+  const clean = normalizeWorkspaceRule(rawPath)
+  if (clean === '' || clean === '/') return ''
+  const idx = clean.lastIndexOf('/')
+  if (idx <= 0) return ''
+  return clean.slice(0, idx)
+}
+
+async function discoverCandidateWorkspaces(
+  $: EngineInterface,
+  rt: Runtime,
+  persistedKnown: readonly string[],
+): Promise<string[]> {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const push = (p: string) => {
+    const clean = normalizeWorkspaceRule(p)
+    if (clean === '' || clean === '/') return
+    const key = clean.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(clean)
+  }
+
+  if (rt.workspaceKey) {
+    push(rt.workspaceKey)
+    const parent = parentDirOf(rt.workspaceKey)
+    const homeNorm = normalizeWorkspaceRule(rt.homeDir)
+    if (parent !== '' && parent.toLowerCase() !== homeNorm.toLowerCase() && parent !== '/Users' && parent !== '/home') {
+      push(parent)
+      try {
+        const entries = await $.fs.list(parent)
+        const dirs = entries
+          .filter(entry => entry.kind === 'dir' && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+          .slice(0, 12)
+        for (const dir of dirs) {
+          push(`${parent}/${dir.name}`)
+        }
+      } catch {
+        // ignore unreadable parent directory or test harness without fs.list
+      }
+    }
+  }
+
+  for (const ws of persistedKnown) push(ws)
+  return out.slice(0, 20)
+}
+
 async function refreshEndpointContext(
   $: EngineInterface,
   rt: Runtime,
@@ -337,7 +401,15 @@ async function refreshEndpointContext(
   rt.currentModel = model
 
   const modelLabel = lookupModelLabel(labels, model)
-  const verdict = evaluateActivation(rt.config, rt.toggles, baseUrl, model, modelLabel, rt.ignoredModels)
+  const verdict = evaluateActivation(
+    rt.config,
+    rt.toggles,
+    baseUrl,
+    model,
+    modelLabel,
+    rt.ignoredModels,
+    activationCtx(rt),
+  )
   const wasActive = rt.endpointActive
   rt.endpointActive = verdict.active
   rt.endpointReason = verdict.reason
@@ -354,7 +426,11 @@ async function refreshEndpointContext(
     ...prev,
     currentModel: model,
     currentBaseUrl: baseUrl,
+    currentWorkspace: rt.workspaceKey,
     ignoredModels: rt.ignoredModels,
+    allowedWorkspaces: rt.allowedWorkspaces,
+    ignoredWorkspaces: rt.ignoredWorkspaces,
+    knownWorkspaces: rt.knownWorkspaces,
     endpointActive: verdict.active,
     endpointReason: verdict.reason,
     proxyWarning,
@@ -1746,6 +1822,78 @@ async function toggleIgnoreCurrentModelAction($: EngineInterface, rt: Runtime, m
   return norm
 }
 
+async function addWorkspaceRuleAction(
+  $: EngineInterface,
+  rt: Runtime,
+  list: 'allow' | 'ignore',
+  rawEntry?: string,
+): Promise<string> {
+  const clean = normalizeWorkspaceRule(rawEntry && rawEntry.trim() !== '' ? rawEntry : rt.workspaceKey)
+  if (clean === '' || clean === '/') return ''
+  const key = clean.toLowerCase()
+  if (list === 'allow') {
+    const nextAllow = rt.allowedWorkspaces.some(item => item.toLowerCase() === key)
+      ? rt.allowedWorkspaces
+      : [...rt.allowedWorkspaces, clean]
+    const nextIgnore = rt.ignoredWorkspaces.filter(item => item.toLowerCase() !== key)
+    rt.allowedWorkspaces = nextAllow
+    rt.ignoredWorkspaces = nextIgnore
+    await Promise.all([
+      saveAllowedWorkspaces($, nextAllow),
+      saveIgnoredWorkspaces($, nextIgnore),
+    ])
+  } else {
+    const nextIgnore = rt.ignoredWorkspaces.some(item => item.toLowerCase() === key)
+      ? rt.ignoredWorkspaces
+      : [...rt.ignoredWorkspaces, clean]
+    const nextAllow = rt.allowedWorkspaces.filter(item => item.toLowerCase() !== key)
+    rt.ignoredWorkspaces = nextIgnore
+    rt.allowedWorkspaces = nextAllow
+    await Promise.all([
+      saveIgnoredWorkspaces($, nextIgnore),
+      saveAllowedWorkspaces($, nextAllow),
+    ])
+  }
+  await update($, uiAtom, prev => ({ ...prev, workspaceDraft: '' }))
+  await refreshEndpointContext($, rt, { syncIfActivated: true })
+  safeInvalidatePromptContext($)
+  return clean
+}
+
+async function removeWorkspaceRuleAction(
+  $: EngineInterface,
+  rt: Runtime,
+  list: 'allow' | 'ignore',
+  rawEntry?: string,
+): Promise<string> {
+  const raw = (rawEntry ?? '').trim()
+  if (raw.toLowerCase() === 'all') {
+    if (list === 'allow') {
+      rt.allowedWorkspaces = []
+      await saveAllowedWorkspaces($, [])
+    } else {
+      rt.ignoredWorkspaces = []
+      await saveIgnoredWorkspaces($, [])
+    }
+    await refreshEndpointContext($, rt, { syncIfActivated: true })
+    safeInvalidatePromptContext($)
+    return 'all'
+  }
+  const clean = normalizeWorkspaceRule(raw !== '' ? raw : rt.workspaceKey)
+  if (clean === '') return ''
+  const key = clean.toLowerCase()
+  if (list === 'allow') {
+    rt.allowedWorkspaces = rt.allowedWorkspaces.filter(item => item.toLowerCase() !== key)
+    await saveAllowedWorkspaces($, rt.allowedWorkspaces)
+  } else {
+    rt.ignoredWorkspaces = rt.ignoredWorkspaces.filter(item => item.toLowerCase() !== key)
+    await saveIgnoredWorkspaces($, rt.ignoredWorkspaces)
+  }
+  await refreshEndpointContext($, rt, { syncIfActivated: true })
+  safeInvalidatePromptContext($)
+  return clean
+}
+
 async function toggleMemoryExpandAction($: EngineInterface, rt: Runtime, itemKey: string) {
   const prev = await read($, memoryAtom)
   const exists = prev.expandedIds.includes(itemKey)
@@ -1871,8 +2019,12 @@ export const register: Register = (on, options) => {
     isInteractive: true,
     surfaceObserved: false,
     currentSessionId: '',
+    homeDir: '',
     workspaceKey: '',
     projectName: '',
+    allowedWorkspaces: [],
+    ignoredWorkspaces: [],
+    knownWorkspaces: [],
     firstTurnConfirmed: false,
     sessionSkipped: false,
     pendingPrompt: '',
@@ -1946,10 +2098,11 @@ export const register: Register = (on, options) => {
     rt.borrowedMemories = []
     rt.syncInFlight = null
 
-    const [lcAll, lcMessages, lang, baseUrlRaw, currentModel, modelLabels, persisted, hasHistory] = await Promise.all([
+    const [lcAll, lcMessages, lang, homeEnv, baseUrlRaw, currentModel, modelLabels, persisted, hasHistory] = await Promise.all([
       $.env.get('LC_ALL'),
       $.env.get('LC_MESSAGES'),
       $.env.get('LANG'),
+      $.env.get('HOME'),
       $.env.get('ANTHROPIC_BASE_URL'),
       safeGetSessionModel($),
       safeReadModelLabels($),
@@ -1961,11 +2114,16 @@ export const register: Register = (on, options) => {
     const locale = resolveLocale(rt.config, lcAll || lcMessages || lang || 'en')
     const baseUrl = (baseUrlRaw ?? '').trim()
     rt.locale = locale
+    rt.homeDir = (homeEnv ?? '').trim()
     rt.toggles = persisted.toggles
     rt.currentModel = currentModel
     rt.currentBaseUrl = baseUrl
     rt.modelLabels = modelLabels
     rt.ignoredModels = persisted.ignoredModels
+    rt.allowedWorkspaces = persisted.allowedWorkspaces
+    rt.ignoredWorkspaces = persisted.ignoredWorkspaces
+    rt.knownWorkspaces = await discoverCandidateWorkspaces($, rt, persisted.knownWorkspaces)
+    if (gen !== rt.generation || rt.ended) return result
     const flags = effectiveFlags(rt.config, persisted.toggles)
 
     const verdict = evaluateActivation(
@@ -1975,6 +2133,7 @@ export const register: Register = (on, options) => {
       currentModel,
       lookupModelLabel(modelLabels, currentModel),
       persisted.ignoredModels,
+      activationCtx(rt),
     )
     rt.endpointActive = verdict.active
     rt.endpointReason = verdict.reason
@@ -2008,7 +2167,11 @@ export const register: Register = (on, options) => {
       proxyWarning,
       currentModel,
       currentBaseUrl: baseUrl,
+      currentWorkspace: rt.workspaceKey,
       ignoredModels: persisted.ignoredModels,
+      allowedWorkspaces: persisted.allowedWorkspaces,
+      ignoredWorkspaces: persisted.ignoredWorkspaces,
+      knownWorkspaces: rt.knownWorkspaces,
       endpointActive: verdict.active,
       endpointReason: verdict.reason,
       activeTeamId: rt.activeTeamId,
@@ -2554,19 +2717,99 @@ export const register: Register = (on, options) => {
       }
     }
 
+    if (cmd === 'workspace' || cmd === 'ws' || cmd === 'dir' || cmd === 'dirs') {
+      const allAllow = [...new Set([...rt.config.allowedWorkspaces, ...rt.allowedWorkspaces])]
+      const allIgnore = [...new Set([...rt.config.ignoredWorkspaces, ...rt.ignoredWorkspaces])]
+      return {
+        text: [
+          msg(locale, `当前目录：${rt.workspaceKey || '(未知)'}`, `Current workspace: ${rt.workspaceKey || '(unknown)'}`),
+          msg(
+            locale,
+            `状态：${rt.endpointActive ? '已启用' : `未启用 / 已忽略（${rt.endpointReason}）`}`,
+            `Status: ${rt.endpointActive ? 'active' : `inactive (${rt.endpointReason})`}`,
+          ),
+          msg(
+            locale,
+            `启用清单（空=默认全部启用）：${allAllow.length > 0 ? allAllow.join(', ') : '(空 · 默认全部启用)'}`,
+            `Allowlist (empty = all enabled): ${allAllow.length > 0 ? allAllow.join(', ') : '(empty · all enabled)'}`,
+          ),
+          msg(
+            locale,
+            `忽略清单（优先级高于启用清单）：${allIgnore.length > 0 ? allIgnore.join(', ') : '(空)'}`,
+            `Ignorelist (takes precedence): ${allIgnore.length > 0 ? allIgnore.join(', ') : '(empty)'}`,
+          ),
+        ].join('\n'),
+      }
+    }
+
+    if (cmd === 'allow' || cmd === 'allow-dir' || cmd === 'allow-ws') {
+      const added = await addWorkspaceRuleAction($, rt, 'allow', arg)
+      if (!added) {
+        return { text: msg(locale, '未检测到当前目录，请指定路径或目录名，例如 `/expert allow /path/to/repo`。', 'No workspace detected; pass a path or folder name, e.g. `/expert allow /path/to/repo`.') }
+      }
+      return {
+        text: msg(
+          locale,
+          `已加入启用清单：${added}（仅启用清单内的目录走 Memory Hub 并显示卡片）`,
+          `Added to workspace allowlist: ${added} (only allowlisted workspaces use Memory Hub)`,
+        ),
+      }
+    }
+
+    if (cmd === 'unallow' || cmd === 'unallow-dir' || cmd === 'unallow-ws') {
+      const removed = await removeWorkspaceRuleAction($, rt, 'allow', arg)
+      if (!removed) {
+        return { text: msg(locale, '请指定要移出的目录，或使用 `/expert unallow all` 清空运行时启用清单。', 'Specify a workspace to remove, or `/expert unallow all` to clear runtime allowlist.') }
+      }
+      return {
+        text: removed === 'all'
+          ? msg(locale, '已清空运行时启用清单（若 Settings 未配置启用清单，将恢复默认全部目录启用）。', 'Cleared runtime workspace allowlist.')
+          : msg(locale, `已从启用清单移出：${removed}`, `Removed from workspace allowlist: ${removed}`),
+      }
+    }
+
+    if (cmd === 'ignore-dir' || cmd === 'ignore-ws' || cmd === 'block-dir') {
+      const added = await addWorkspaceRuleAction($, rt, 'ignore', arg)
+      if (!added) {
+        return { text: msg(locale, '未检测到当前目录，请指定路径或目录名，例如 `/expert ignore-dir /path/to/repo`。', 'No workspace detected; pass a path or folder name.') }
+      }
+      return {
+        text: msg(
+          locale,
+          `已加入忽略清单：${added}（该目录下不走 Memory Hub 且隐藏卡片）`,
+          `Added to workspace ignorelist: ${added} (Memory Hub disabled and card hidden here)`,
+        ),
+      }
+    }
+
+    if (cmd === 'unignore-dir' || cmd === 'unignore-ws' || cmd === 'unblock-dir') {
+      const removed = await removeWorkspaceRuleAction($, rt, 'ignore', arg)
+      if (!removed) {
+        return { text: msg(locale, '请指定要移出的目录，或使用 `/expert unignore-dir all` 清空运行时忽略清单。', 'Specify a workspace to remove, or `/expert unignore-dir all` to clear runtime ignorelist.') }
+      }
+      return {
+        text: removed === 'all'
+          ? msg(locale, '已清空运行时忽略清单。', 'Cleared runtime workspace ignorelist.')
+          : msg(locale, `已从忽略清单移出：${removed}`, `Removed from workspace ignorelist: ${removed}`),
+      }
+    }
+
     if (cmd === 'status' || cmd === 'health') {
       await refreshEndpointContext($, rt, { reloadLabels: true, syncIfActivated: false })
-      await syncCatalog($, rt, false)
+      if (isEndpointActive(rt)) {
+        await syncCatalog($, rt, false)
+      }
       const health = await runHealthCheck($, rt)
       const flags = effectiveFlags(rt.config, rt.toggles)
       const lines = [
         `Hub: ${rt.config.hubUrl} (instance=${rt.config.instanceId})`,
         `Kernel: ${kernelBaseOf(rt.config)}`,
+        `Workspace: ${rt.workspaceKey || '(unknown)'}`,
         `Model: ${rt.currentModel || '(unknown)'}`,
         msg(
           locale,
-          `模型状态：${rt.endpointActive ? '已启用' : `已忽略（${rt.endpointReason}）`}`,
-          `Model status: ${rt.endpointActive ? 'active' : `ignored (${rt.endpointReason})`}`,
+          `启用状态：${rt.endpointActive ? '已启用' : `未启用 / 已忽略（${rt.endpointReason}）`}`,
+          `Activation status: ${rt.endpointActive ? 'active' : `inactive (${rt.endpointReason})`}`,
         ),
         rt.selection
           ? msg(locale, `当前专家：${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`, `Active expert: ${rt.selection.teamName} / ${rt.selection.agentName} (${rt.selection.agentId})`)
@@ -2807,6 +3050,11 @@ export const register: Register = (on, options) => {
             '- /expert prompt [show | set <提示词> | desc <简介>]  查看或修改专家设定',
             '- /expert import-local [list | skills | sessions | all]  导入本机 Skill/会话',
             '- /expert reflect [on|off] 开关资产效果反思模式',
+            '- /expert workspace        查看当前目录与启用/忽略清单',
+            '- /expert allow [目录]     加入启用清单（非空时仅清单内目录启用）',
+            '- /expert unallow [目录|all] 从启用清单移出',
+            '- /expert ignore-dir [目录] 加入忽略清单（该目录不走 Hub 不显示卡片）',
+            '- /expert unignore-dir [目录|all] 从忽略清单移出',
             '- /expert ignore / unignore 忽略或恢复当前模型',
             '- /expert status          查看服务连通性、专家、任务与默认配置状态',
           ].join('\n'),
@@ -2821,6 +3069,7 @@ export const register: Register = (on, options) => {
             '- /expert prompt [show | set <prompt> | desc <desc>]',
             '- /expert import-local [list | skills | sessions | all]',
             '- /expert reflect [on|off]',
+            '- /expert workspace | allow [dir] | unallow [dir|all] | ignore-dir [dir] | unignore-dir [dir|all]',
           ].join('\n'),
         ),
       }
@@ -2936,6 +3185,12 @@ export const register: Register = (on, options) => {
       effectiveModel,
       lookupModelLabel(rt.modelLabels, effectiveModel),
       ui.ignoredModels,
+      {
+        workspacePath: ui.currentWorkspace || rt.workspaceKey,
+        homeDir: rt.homeDir,
+        allowedWorkspaces: ui.allowedWorkspaces,
+        ignoredWorkspaces: ui.ignoredWorkspaces,
+      },
     )
     if (rt.configured && !verdict.active) {
       return next(e)
@@ -3146,6 +3401,11 @@ export const register: Register = (on, options) => {
         },
         toggleFlag: key => toggleFlagAction($, rt, key),
         toggleIgnoreCurrentModel: () => toggleIgnoreCurrentModelAction($, rt, 'toggle').then(() => undefined),
+        setWorkspaceDraft: async value => {
+          await update($, uiAtom, prev => ({ ...prev, workspaceDraft: value }))
+        },
+        addWorkspaceRule: (list, entry) => addWorkspaceRuleAction($, rt, list, entry).then(() => undefined),
+        removeWorkspaceRule: (list, entry) => removeWorkspaceRuleAction($, rt, list, entry).then(() => undefined),
         closePane: () => $.ui.close({ id: PANE_ID }),
       },
     })

@@ -1780,3 +1780,105 @@ test('resumed session with existing messages never prompts first-turn confirmati
   expect(askCalls).toBe(5)
   expect(h.submittedPrompts).toHaveLength(6)
 })
+
+test('workspace allowlist and ignorelist control Memory Hub calls, memory injection, write-back, and AbovePrompt visibility', {
+  options: {
+    ...BASE_OPTIONS,
+    allowedWorkspaces: '/Users/dev/Code/work, acme-*',
+    ignoredWorkspaces: 'scratch, /Users/dev/Code/work/secret-lab',
+  },
+}, async ($, on) => {
+  let sid = 'ws-allow-1'
+  const h = setupHarness(on, { sessionId: () => sid })
+
+  // 1) Unlisted workspace -> completely off (0 Hub calls, AbovePrompt hidden, no recall, no write-back).
+  await $.session.start({ cwd: '/Users/dev/Personal/notes', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  expect(h.httpCalls.length).toBe(0)
+
+  const barHidden = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barHidden.find({ key: 'am:team' })).toBeUndefined()
+  await barHidden.unmount()
+
+  const unlistedSubmit = await $.prompt.submit(userPrompt('记录个人备忘事项'))
+  expect(unlistedSubmit.context ?? []).toEqual([])
+  await $.turn.complete(completeEvent('好的，已记录。'))
+  await h.flush()
+  expect(h.httpCalls.length).toBe(0)
+
+  // 2) Child repo inside allowlisted parent (/Users/dev/Code/work/repo-a) -> active!
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'ws-allow-2'
+  await $.session.start({ cwd: '/Users/dev/Code/work/repo-a', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  expect(h.httpCalls.length).toBeGreaterThan(0)
+
+  const barShown = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barShown.find({ key: 'am:team' })).toBeDefined()
+  await barShown.unmount()
+
+  const allowedSubmit = await $.prompt.submit(userPrompt('检查部署流水线脚本'))
+  expect((allowedSubmit.context ?? []).join('\n')).toContain('<session_context>')
+
+  // 3) Ignorelist wins over allowlist (/Users/dev/Code/work/scratch matches both -> MUST stay off!).
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'ws-ignore-wins'
+  const callsBeforeIgnore = h.httpCalls.length
+  await $.session.start({ cwd: '/Users/dev/Code/work/scratch', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  expect(h.httpCalls.length).toBe(callsBeforeIgnore)
+
+  const barIgnored = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barIgnored.find({ key: 'am:team' })).toBeUndefined()
+  await barIgnored.unmount()
+
+  // 4) Wildcard match in allowlist (acme-ui) -> active!
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'ws-wildcard'
+  await $.session.start({ cwd: '/Users/dev/Projects/acme-ui', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  const barWild = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barWild.find({ key: 'am:team' })).toBeDefined()
+  await barWild.unmount()
+})
+
+test('runtime workspace allow/ignore via /expert commands and Diagnostics Pane toggles card immediately', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/Users/dev/Code/team-a/web-app', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // Initially empty allowlist -> active by default.
+  const bar1 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar1.find({ key: 'am:team' })).toBeDefined()
+  await bar1.unmount()
+
+  // /expert ignore-dir hides card immediately for current workspace.
+  const ignRes = await $.command.run(expertCmd('ignore-dir'))
+  expect(ignRes.text).toContain('已加入忽略清单')
+  const bar2 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar2.find({ key: 'am:team' })).toBeUndefined()
+  await bar2.unmount()
+
+  // Open Pane Diagnostics tab and click "Allow current workspace" -> moves out of ignorelist into allowlist & restores card!
+  const pane = await $.ui.mount({ ...paneProps(), surface: 'desktop' })
+  await pane.press({ key: 'am:tab:diagnostics' })
+  await h.flush()
+  expect(await pane.find({ key: 'am:ws-allow-cur' })).toBeDefined()
+  await pane.press({ key: 'am:ws-allow-cur' })
+  await h.flush()
+  await pane.unmount()
+
+  const bar3 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar3.find({ key: 'am:team' })).toBeDefined()
+  await bar3.unmount()
+
+  const wsStatus = await $.command.run(expertCmd('workspace'))
+  expect(wsStatus.text).toContain('/Users/dev/Code/team-a/web-app')
+  expect(wsStatus.text).toContain('已启用')
+
+  // /expert unallow all clears runtime allowlist back to default-all.
+  const clearAllow = await $.command.run(expertCmd('unallow all'))
+  expect(clearAllow.text).toContain('已清空运行时启用清单')
+})

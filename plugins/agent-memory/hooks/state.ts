@@ -18,6 +18,8 @@ const STORE_LAST_SELECTION = 'last-selection-v1'
 const STORE_CLEARED_SESSIONS = 'cleared-sessions-v1'
 const STORE_TOGGLES = 'toggles-v1'
 const STORE_IGNORED_MODELS = 'ignored-models-v1'
+const STORE_ALLOWED_WORKSPACES = 'allowed-workspaces-v1'
+const STORE_IGNORED_WORKSPACES = 'ignored-workspaces-v1'
 
 export const initialUiState: AgentMemoryUiState = {
   activeTeamId: '',
@@ -33,7 +35,12 @@ export const initialUiState: AgentMemoryUiState = {
   pendingPromptAutoSend: false,
   currentModel: '',
   currentBaseUrl: '',
+  currentWorkspace: '',
   ignoredModels: [],
+  allowedWorkspaces: [],
+  ignoredWorkspaces: [],
+  knownWorkspaces: [],
+  workspaceDraft: '',
   endpointActive: true,
   endpointReason: '',
   loading: false,
@@ -151,8 +158,8 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   return out
 }
 
-async function readIgnoredModels($: StoreHost): Promise<string[]> {
-  const raw = await $.store.get(STORE_IGNORED_MODELS)
+async function readStringList($: StoreHost, key: string): Promise<string[]> {
+  const raw = await $.store.get(key)
   if (!Array.isArray(raw)) return []
   return raw.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
 }
@@ -164,6 +171,9 @@ export type PersistedSnapshot = {
   isCleared: boolean
   toggles: AgentMemoryRuntimeToggles
   ignoredModels: string[]
+  allowedWorkspaces: string[]
+  ignoredWorkspaces: string[]
+  knownWorkspaces: string[]
 }
 
 export async function loadPersistedState(
@@ -171,13 +181,15 @@ export async function loadPersistedState(
   sessionId: string,
   workspaceKey = '',
 ): Promise<PersistedSnapshot> {
-  const [map, workspaceMap, rawLast, cleared, toggles, ignoredModels] = await Promise.all([
+  const [map, workspaceMap, rawLast, cleared, toggles, ignoredModels, allowedWorkspaces, ignoredWorkspaces] = await Promise.all([
     readSelectionsMap($),
     readWorkspaceSelectionsMap($),
     $.store.get(STORE_LAST_SELECTION),
     readClearedList($),
     readToggles($),
-    readIgnoredModels($),
+    readStringList($, STORE_IGNORED_MODELS),
+    readStringList($, STORE_ALLOWED_WORKSPACES),
+    readStringList($, STORE_IGNORED_WORKSPACES),
   ])
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
@@ -186,6 +198,9 @@ export async function loadPersistedState(
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,
     ignoredModels,
+    allowedWorkspaces,
+    ignoredWorkspaces,
+    knownWorkspaces: Object.keys(workspaceMap),
   }
 }
 
@@ -243,4 +258,12 @@ export async function saveRuntimeToggles($: StoreHost, toggles: AgentMemoryRunti
 
 export async function saveIgnoredModels($: StoreHost, models: readonly string[]): Promise<void> {
   await $.store.set(STORE_IGNORED_MODELS, [...new Set(models.filter(item => item.trim() !== ''))])
+}
+
+export async function saveAllowedWorkspaces($: StoreHost, rules: readonly string[]): Promise<void> {
+  await $.store.set(STORE_ALLOWED_WORKSPACES, [...new Set(rules.map(item => item.trim()).filter(Boolean))])
+}
+
+export async function saveIgnoredWorkspaces($: StoreHost, rules: readonly string[]): Promise<void> {
+  await $.store.set(STORE_IGNORED_WORKSPACES, [...new Set(rules.map(item => item.trim()).filter(Boolean))])
 }

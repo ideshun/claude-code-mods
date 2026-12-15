@@ -168,6 +168,18 @@
       "description": "Display the inline team & expert selector directly above the input box.",
       "default": true
     },
+    "allowedWorkspaces": {
+      "type": "string",
+      "title": "Enabled workspaces / directories (allowlist)",
+      "description": "Comma- or newline-separated workspace paths, directory names, or wildcard patterns (e.g. /Users/me/Code/work, acme-ui, fe-*). Leave empty to enable Agent Memory on all workspaces by default; when set, only matching workspaces connect to Memory Hub and show the card.",
+      "default": ""
+    },
+    "ignoredWorkspaces": {
+      "type": "string",
+      "title": "Ignored workspaces / directories (blocklist)",
+      "description": "Comma- or newline-separated workspace paths, directory names, or wildcard patterns where Agent Memory stays completely off (no Memory Hub calls, no card). Always takes precedence over the allowlist.",
+      "default": ""
+    },
     "ignoreModelPatterns": {
       "type": "string",
       "title": "Ignored models (blacklist)",

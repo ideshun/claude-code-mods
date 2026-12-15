@@ -35,6 +35,8 @@ export type AgentMemoryConfig = {
   allowWikiWrite: boolean
   assetReflection: boolean
   showSelectorBar: boolean
+  allowedWorkspaces: string[]
+  ignoredWorkspaces: string[]
   ignoreModelPatterns: string[]
   requireMatchingBaseUrl: boolean
   language: 'Auto' | '中文' | 'English'
@@ -45,7 +47,7 @@ export type AgentMemoryConfig = {
 export type ActivationResult = {
   active: boolean
   reason: string
-  ignoredBy?: 'model' | 'pattern' | 'baseurl'
+  ignoredBy?: 'workspace-ignored' | 'workspace-not-allowed' | 'model' | 'pattern' | 'baseurl'
 }
 
 const normalizeServiceUrl = (value: unknown) => {
@@ -71,6 +73,75 @@ export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3'
     .map(item => item.trim().toUpperCase())
     .filter((item): item is AgentMemoryLayer => allowed.has(item))
   return picked.length > 0 ? [...new Set(picked)] : [...fallback]
+}
+
+export const parseWorkspaceRules = (value: unknown): string[] => {
+  const raw = String(value ?? '')
+  return raw
+    .split(/[,\n;]+/)
+    .map(item => normalizeWorkspaceRule(item))
+    .filter(item => item !== '')
+}
+
+export const normalizeWorkspaceRule = (raw: string): string => {
+  const trimmed = raw.trim().replace(/\\/g, '/')
+  if (trimmed === '') return ''
+  if (trimmed === '/') return '/'
+  return trimmed.replace(/\/+$/, '')
+}
+
+const escapeRegex = (text: string) => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+
+const wildcardToRegExp = (pattern: string) =>
+  new RegExp(`^${escapeRegex(pattern).replace(/\*/g, '.*')}$`, 'i')
+
+export const matchWorkspaceRule = (
+  workspacePath: string,
+  rawRule: string,
+  homeDir = '',
+): boolean => {
+  const wsNorm = normalizeWorkspaceRule(workspacePath)
+  let rule = normalizeWorkspaceRule(rawRule)
+  if (wsNorm === '' || rule === '') return false
+
+  const homeNorm = normalizeWorkspaceRule(homeDir)
+  if (rule === '~' && homeNorm !== '') {
+    rule = homeNorm
+  } else if (rule.startsWith('~/') && homeNorm !== '') {
+    rule = `${homeNorm}${rule.slice(1)}`
+  }
+
+  const wsLower = wsNorm.toLowerCase()
+  const ruleLower = rule.toLowerCase()
+  const segments = wsNorm.split('/').filter(Boolean)
+  const projectName = segments[segments.length - 1] ?? ''
+
+  // Path-based rule (contains '/')
+  if (ruleLower.includes('/')) {
+    if (ruleLower.includes('*')) {
+      if (wildcardToRegExp(ruleLower).test(wsLower)) return true
+      // Also allow matching relative path patterns like "code/work/*" against suffix
+      if (!ruleLower.startsWith('/') && new RegExp(`(?:^|/)${escapeRegex(ruleLower).replace(/\*/g, '.*')}(?:/|$)`, 'i').test(wsLower)) {
+        return true
+      }
+      return false
+    }
+    if (ruleLower.startsWith('/')) {
+      // Exact directory or any child project inside that workspace root
+      return wsLower === ruleLower || wsLower.startsWith(`${ruleLower}/`)
+    }
+    // Relative path rule such as "Code/work" or "~/Code/work" (when homeDir unset)
+    const rel = ruleLower.startsWith('~/') ? ruleLower.slice(2) : ruleLower.replace(/^\/+/, '')
+    if (rel === '') return false
+    return wsLower === rel || wsLower.endsWith(`/${rel}`) || wsLower.includes(`/${rel}/`)
+  }
+
+  // Folder / project name or wildcard pattern (no '/')
+  if (ruleLower.includes('*')) {
+    const rx = wildcardToRegExp(ruleLower)
+    return rx.test(projectName) || segments.some(seg => rx.test(seg))
+  }
+  return projectName.toLowerCase() === ruleLower || segments.some(seg => seg.toLowerCase() === ruleLower)
 }
 
 export const parseModelPatterns = (value: unknown): string[] => {
@@ -116,6 +187,8 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     allowWikiWrite: options.allowWikiWrite === true,
     assetReflection: options.assetReflection === true,
     showSelectorBar: options.showSelectorBar !== false,
+    allowedWorkspaces: parseWorkspaceRules(options.allowedWorkspaces),
+    ignoredWorkspaces: parseWorkspaceRules(options.ignoredWorkspaces),
     ignoreModelPatterns: parseModelPatterns(options.ignoreModelPatterns),
     requireMatchingBaseUrl: options.requireMatchingBaseUrl === true,
     language,
@@ -216,15 +289,22 @@ export const hostsMatch = (hostA: string, hostB: string): boolean => {
 
 export const normalizeModelId = (modelId: string) => modelId.trim().toLowerCase().replace(/\[[^\]]+\]$/, '')
 
+export type ActivationContext = {
+  workspacePath?: string
+  homeDir?: string
+  allowedWorkspaces?: readonly string[]
+  ignoredWorkspaces?: readonly string[]
+}
+
 /**
- * Default-show with blacklist / ignore list:
- * 1. If the active model is in the persisted `ignoredModels` list -> hidden.
- * 2. If the active model (ID or label) matches any pattern in `ignoreModelPatterns` -> hidden.
- * 3. Optional strict direct-mode check (`requireMatchingBaseUrl`): if ANTHROPIC_BASE_URL is a
- *    non-loopback URL whose host/domain does not match Hub URL -> hidden.
- *    (Loopback gateways such as magpie 127.0.0.1:18787 cannot expose upstream baseUrl, so they
- *    rely on the blacklist rather than falsely hiding.)
- * 4. Otherwise -> active (card shown).
+ * Workspace & Model activation evaluation:
+ * 1. Workspace ignorelist (config + runtime) -> ALWAYS wins; hidden & no Memory Hub calls.
+ * 2. Workspace allowlist (config + runtime) -> when non-empty, ONLY matching workspaces are active.
+ *    When empty, all non-ignored workspaces are active by default.
+ * 3. If the active model is in the persisted `ignoredModels` list -> hidden.
+ * 4. If the active model (ID or label) matches any pattern in `ignoreModelPatterns` -> hidden.
+ * 5. Optional strict direct-mode check (`requireMatchingBaseUrl`).
+ * 6. Otherwise -> active (card shown).
  */
 export const evaluateActivation = (
   config: AgentMemoryConfig,
@@ -233,7 +313,35 @@ export const evaluateActivation = (
   modelId: string,
   modelLabel = '',
   ignoredModels: readonly string[] = [],
+  wsCtx?: ActivationContext,
 ): ActivationResult => {
+  const workspacePath = (wsCtx?.workspacePath ?? '').trim()
+  const homeDir = (wsCtx?.homeDir ?? '').trim()
+  const combinedIgnoredWs = [
+    ...config.ignoredWorkspaces,
+    ...(wsCtx?.ignoredWorkspaces ?? []),
+  ]
+  for (const rule of combinedIgnoredWs) {
+    if (matchWorkspaceRule(workspacePath, rule, homeDir)) {
+      return { active: false, ignoredBy: 'workspace-ignored', reason: `workspace-ignored:${rule}` }
+    }
+  }
+
+  const combinedAllowedWs = [
+    ...config.allowedWorkspaces,
+    ...(wsCtx?.allowedWorkspaces ?? []),
+  ]
+  if (combinedAllowedWs.length > 0) {
+    const allowed = combinedAllowedWs.some(rule => matchWorkspaceRule(workspacePath, rule, homeDir))
+    if (!allowed) {
+      return {
+        active: false,
+        ignoredBy: 'workspace-not-allowed',
+        reason: `workspace-not-allowed:${workspacePath || '(unknown)'}`,
+      }
+    }
+  }
+
   const normModel = normalizeModelId(modelId)
   if (normModel !== '' && ignoredModels.some(item => normalizeModelId(item) === normModel)) {
     return { active: false, ignoredBy: 'model', reason: `ignored:${normModel}` }

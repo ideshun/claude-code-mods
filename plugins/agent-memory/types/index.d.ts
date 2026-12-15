@@ -286,7 +286,12 @@ export type AgentMemoryUiState = {
   pendingPromptAutoSend: boolean
   currentModel: string
   currentBaseUrl: string
+  currentWorkspace: string
   ignoredModels: string[]
+  allowedWorkspaces: string[]
+  ignoredWorkspaces: string[]
+  knownWorkspaces: string[]
+  workspaceDraft: string
   endpointActive: boolean
   endpointReason: string
   loading: boolean
