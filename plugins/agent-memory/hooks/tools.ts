@@ -2,15 +2,29 @@ import type { CoreEngineInterface, ToolSpec } from 'claude-code'
 import type { AgentMemorySelection } from '../types'
 import {
   callKnowledgeTool,
+  createSkill,
+  deleteMemoryItems,
+  extractSkill,
   getScopedResources,
   getSkill,
   getSkillIndex,
   listKnowledgeTools,
+  patchSkill,
+  readSkillFile,
   recallMemories,
   searchSkills,
   updateMemory,
+  writeSkillFiles,
+  writeWikiMarkdown,
 } from './api'
-import type { AgentMemoryApiContext, ApiHost, KnowledgeResource, KnowledgeToolEntry } from './api'
+import type {
+  AgentMemoryApiContext,
+  ApiHost,
+  ConversationEntry,
+  KnowledgeResource,
+  KnowledgeToolEntry,
+  SkillResourceFile,
+} from './api'
 import { parseLayers } from './config'
 import { trimSkillIndex } from './prompt'
 
@@ -19,19 +33,33 @@ const TOOL_TEXT_LIMIT = 12000
 export const TOOL_NAMES = {
   knowledgeResources: 'am_knowledge_resources',
   knowledgeCall: 'am_knowledge_call',
+  wikiWrite: 'am_wiki_write',
   memorySearch: 'am_memory_search',
   memoryUpdate: 'am_memory_update',
+  memoryDelete: 'am_memory_delete',
   skillSearch: 'am_skill_search',
   skillRead: 'am_skill_read',
+  skillFilesRead: 'am_skill_files_read',
+  skillExtract: 'am_skill_extract',
+  skillCreate: 'am_skill_create',
+  skillPatch: 'am_skill_patch',
+  skillFilesWrite: 'am_skill_files_write',
 } as const
 
 export const FULL_TOOL_NAMES = {
   knowledgeResources: `mcp__agent-memory__${TOOL_NAMES.knowledgeResources}`,
   knowledgeCall: `mcp__agent-memory__${TOOL_NAMES.knowledgeCall}`,
+  wikiWrite: `mcp__agent-memory__${TOOL_NAMES.wikiWrite}`,
   memorySearch: `mcp__agent-memory__${TOOL_NAMES.memorySearch}`,
   memoryUpdate: `mcp__agent-memory__${TOOL_NAMES.memoryUpdate}`,
+  memoryDelete: `mcp__agent-memory__${TOOL_NAMES.memoryDelete}`,
   skillSearch: `mcp__agent-memory__${TOOL_NAMES.skillSearch}`,
   skillRead: `mcp__agent-memory__${TOOL_NAMES.skillRead}`,
+  skillFilesRead: `mcp__agent-memory__${TOOL_NAMES.skillFilesRead}`,
+  skillExtract: `mcp__agent-memory__${TOOL_NAMES.skillExtract}`,
+  skillCreate: `mcp__agent-memory__${TOOL_NAMES.skillCreate}`,
+  skillPatch: `mcp__agent-memory__${TOOL_NAMES.skillPatch}`,
+  skillFilesWrite: `mcp__agent-memory__${TOOL_NAMES.skillFilesWrite}`,
 } as const
 
 export const TOOL_SPECS: readonly ToolSpec[] = [
@@ -66,9 +94,26 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
     isDeferred: false,
   },
   {
+    name: TOOL_NAMES.wikiWrite,
+    description:
+      '将整理好的 Markdown 文档写入并触发入库到当前专家绑定的团队 Wiki（需开启「允许写入团队 Wiki」开关）。适合把架构方案、排障结论沉淀回团队知识库。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        wiki_id: { type: 'string', description: '目标 Wiki 的 knowledge_id（来自 am_knowledge_resources）。' },
+        filename: { type: 'string', description: '文档文件名，如 release-checklist.md。' },
+        content: { type: 'string', description: 'Markdown 文档正文。' },
+        ingest: { type: 'boolean', description: '是否立即触发 Wiki 入库索引，默认 true。' },
+      },
+      required: ['wiki_id', 'filename', 'content'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
     name: TOOL_NAMES.memorySearch,
     description:
-      '按需检索或读取当前专家在 Agent Memory 中的分层记忆：查 L1（原子记忆）与 L0（原始对话）传 query；读 <l2_scene_index> 中的某个 L2 场景全文时直接传 path（与 layers="L2"）；也可传 layers="L3" 读取核心画像。',
+      '按需检索或读取当前专家（含已借入团队记忆）在 Agent Memory 中的分层记忆：查 L1（原子记忆）与 L0（原始对话）传 query；读 <l2_scene_index> 中的某个 L2 场景全文时直接传 path（与 layers="L2"）；也可传 layers="L3" 读取核心画像。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -84,15 +129,35 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.memoryUpdate,
     description:
-      '改写当前专家记忆库里的一条 L1（原子记忆）或 L2（场景文件）记忆，用于纠正过时或错误的约定。先用 am_memory_search 拿到 id 与层再调用。L0 原文只读、L3 为整块内容均不支持按条改写。',
+      '改写当前专家自有记忆库里的 L1（原子记忆）、L2（场景文件）或 L3（核心画像），用于纠正过时或错误的约定。L1/L2 需先用 am_memory_search 拿到 id 或 path 再调用；L3 覆盖整份核心画像无需 id。L0 原文只读不支持改写。',
     inputSchema: {
       type: 'object',
       properties: {
-        layer: { type: 'string', enum: ['L1', 'L2'], description: '只能传 L1 或 L2。' },
-        id: { type: 'string', description: '记忆条目 ID，来自 am_memory_search 的 id= 行。' },
+        layer: { type: 'string', enum: ['L1', 'L2', 'L3'], description: '只能传 L1、L2 或 L3。' },
+        id: { type: 'string', description: 'L1 条目 ID 或 L2 场景路径（layer=L3 时可省略）。' },
         content: { type: 'string', description: '新的正文内容（整条覆盖）。' },
+        summary: { type: 'string', description: '可选：更新 L2 场景文件时附带的摘要。' },
       },
-      required: ['layer', 'id', 'content'],
+      required: ['layer', 'content'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.memoryDelete,
+    description:
+      '删除当前专家自有记忆库中过时或错误的 L1（原子记忆）或 L0（原始对话消息）。先用 am_memory_search 拿到 id 再调用。仅资产 Owner 可删除。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        layer: { type: 'string', enum: ['L0', 'L1'], description: '只能传 L0 或 L1。' },
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要删除的条目 ID 列表（1-20 条）。',
+        },
+      },
+      required: ['layer', 'ids'],
       additionalProperties: false,
     },
     isDeferred: false,
@@ -115,13 +180,105 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.skillRead,
     description:
-      '读取 Agent Memory 技能库中某个 skill 的完整正文（Markdown，含执行步骤）。参数可传 skill_id（skl-...）或技能名。',
+      '读取 Agent Memory 技能库中某个 skill 的完整正文（Markdown，含执行步骤与版本号）。参数可传 skill_id（skl-...）或技能名。',
     inputSchema: {
       type: 'object',
       properties: {
         skill: { type: 'string', description: 'skill_id（skl-...）或技能名。' },
       },
       required: ['skill'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.skillFilesRead,
+    description:
+      '读取云端 Skill 附带的脚本、配置或参考文件正文（对应 /v3/skill/files/read）。先通过 am_skill_read 确认 skill_id 与相对路径。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skill_id: { type: 'string', description: '技能 ID（skl-...）。' },
+        path: { type: 'string', description: '附属文件在 Skill 内的相对路径，如 scripts/check.sh。' },
+        version: { type: 'number', description: '可选：指定读取的技能版本号。' },
+      },
+      required: ['skill_id', 'path'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.skillExtract,
+    description:
+      '将当前会话的对话轨迹（或指定的总结文本）提交给 Agent Memory 内核异步提炼为可复用云端 Skill（/v3/skill/extract）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: '希望重点提炼的主题或提示词（可选）。' },
+        summary: { type: 'string', description: '可选：补充总结或操作步骤；省略时自动使用当前会话已记录对话。' },
+      },
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.skillCreate,
+    description:
+      '在当前专家名下创建新的云端 Skill（需开启「允许模型创建/修补 Skill」开关）。content 须包含完整的 Markdown 步骤（可带 frontmatter）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '技能名称（1-64 字符，同专家下唯一）。' },
+        content: { type: 'string', description: 'SKILL.md 完整正文。' },
+      },
+      required: ['name', 'content'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.skillPatch,
+    description:
+      '对已有云端 Skill 做局部字符串替换修补（需开启「允许模型创建/修补 Skill」开关）。先用 am_skill_read 拿到 skill_id 与当前 version。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skill_id: { type: 'string', description: '技能 ID（skl-...）。' },
+        expected_version: { type: 'number', description: '期望的当前版本号（乐观锁，防止覆盖冲突）。' },
+        old_string: { type: 'string', description: '待替换的原文片段。' },
+        new_string: { type: 'string', description: '替换后的新片段。' },
+        replace_all: { type: 'boolean', description: '是否替换全部匹配项，默认 false。' },
+      },
+      required: ['skill_id', 'expected_version', 'old_string', 'new_string'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.skillFilesWrite,
+    description:
+      '向已有云端 Skill 写入附属脚本/模板文件（需开启「允许模型创建/修补 Skill」开关）。先用 am_skill_read 拿到 skill_id 与当前 version。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skill_id: { type: 'string', description: '技能 ID（skl-...）。' },
+        expected_version: { type: 'number', description: '期望的当前版本号。' },
+        files: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '相对路径，如 scripts/lint.sh。' },
+              content: { type: 'string', description: 'UTF-8 文件内容。' },
+              is_executable: { type: 'boolean', description: '是否为可执行脚本。' },
+            },
+            required: ['path', 'content'],
+            additionalProperties: false,
+          },
+          description: '待写入的文件列表。',
+        },
+      },
+      required: ['skill_id', 'expected_version', 'files'],
       additionalProperties: false,
     },
     isDeferred: false,
@@ -197,6 +354,15 @@ export async function registerAssetTools($: Pick<CoreEngineInterface, 'tool'>): 
 
 export type ToolScope = AgentMemorySelection | { teamId: string; teamName: string; agentId: ''; agentName: '' }
 
+export type ToolExecutionOptions = {
+  includeBorrowedMemories?: boolean
+  allowSkillWrite?: boolean
+  allowWikiWrite?: boolean
+  sessionId?: string
+  taskId?: string
+  recentMessages?: readonly ConversationEntry[]
+}
+
 export async function executeAssetTool(
   $: ApiHost,
   api: AgentMemoryApiContext,
@@ -204,6 +370,7 @@ export async function executeAssetTool(
   toolName: string,
   rawInput: Record<string, unknown>,
   onMemoryUpdated: (record: { layer: string; id: string; chars: number }) => Promise<void>,
+  options?: ToolExecutionOptions,
 ): Promise<string> {
   if (toolName === FULL_TOOL_NAMES.knowledgeResources) {
     const { items, bindings } = await getScopedResources($, api, scope)
@@ -240,6 +407,35 @@ export async function executeAssetTool(
     return clip(JSON.stringify(data, null, 2))
   }
 
+  if (toolName === FULL_TOOL_NAMES.wikiWrite) {
+    if (!options?.allowWikiWrite) {
+      throw new Error('Wiki 写入开关未开启：请在插件设置或 Agent Memory 侧栏「诊断与开关」中开启「允许模型写入团队 Wiki」。')
+    }
+    const wikiId = String(rawInput.wiki_id ?? '').trim()
+    const filename = String(rawInput.filename ?? '').trim()
+    const content = String(rawInput.content ?? '').trim()
+    if (wikiId === '') throw new Error('wiki_id 不能为空')
+    if (filename === '') throw new Error('filename 不能为空')
+    if (content === '') throw new Error('content 不能为空')
+    const { items, bindings } = await getScopedResources($, api, scope)
+    const resource = items.find(item => item.knowledge_id === wikiId && item.type !== 'code-graph')
+    if (!resource) {
+      throw new Error(
+        bindings
+          ? `${wikiId} 不是当前专家已绑定的 Wiki 资源`
+          : `未找到 Wiki 资源：${wikiId}`,
+      )
+    }
+    await writeWikiMarkdown($, api, {
+      teamId: scope.teamId,
+      wikiId,
+      filename,
+      content,
+      ingest: rawInput.ingest !== false,
+    })
+    return `已写入文档「${filename}」至 Wiki「${resource.name}」(${wikiId})，共 ${content.length} 字符。`
+  }
+
   if (toolName === FULL_TOOL_NAMES.memorySearch) {
     const query = String(rawInput.query ?? '').trim()
     const path = String(rawInput.path ?? '').trim()
@@ -251,7 +447,12 @@ export async function executeAssetTool(
     }
     const rawLimit = Number(rawInput.limit)
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.round(rawLimit))) : 5
-    const hits = (await recallMemories($, api, scope, query, { layers, limit, ...(path !== '' ? { path } : {}) })).slice(0, limit)
+    const hits = (await recallMemories($, api, scope, query, {
+      layers,
+      limit,
+      ...(path !== '' ? { path } : {}),
+      includeBorrowed: options?.includeBorrowedMemories ?? api.config.includeBorrowedMemories,
+    })).slice(0, limit)
     if (hits.length === 0) {
       return path !== ''
         ? `在「${scope.teamName} / ${scope.agentName}」中未找到 L2 场景文件「${path}」。`
@@ -259,7 +460,10 @@ export async function executeAssetTool(
     }
     return clip(
       hits
-        .map((hit, index) => `${index + 1}. (${hit.layer}${hit.title && hit.layer === 'L2' ? ` ${hit.title}` : ''}) ${hit.body}${hit.id ? `\n   id=${hit.id}` : ''}`)
+        .map((hit, index) => {
+          const src = hit.sourceName ? ` · 借入:${hit.sourceName}` : ''
+          return `${index + 1}. (${hit.layer}${hit.title && hit.layer === 'L2' ? ` ${hit.title}` : ''}${src}) ${hit.body}${hit.id ? `\n   id=${hit.id}` : ''}`
+        })
         .join('\n\n'),
     )
   }
@@ -268,15 +472,27 @@ export async function executeAssetTool(
     const layer = String(rawInput.layer ?? '').trim().toUpperCase()
     const id = String(rawInput.id ?? '').trim()
     const content = String(rawInput.content ?? '').trim()
+    const summary = typeof rawInput.summary === 'string' ? rawInput.summary.trim() : undefined
     if (layer === 'L0') throw new Error('L0 是原始对话，Hub 不支持按条改写')
-    if (layer === 'L3') throw new Error('L3 是整块内容，不支持按条改写')
-    if (layer !== 'L1' && layer !== 'L2') throw new Error('layer 只能是 L1 或 L2')
-    if (id === '') throw new Error('id 不能为空')
+    if (layer !== 'L1' && layer !== 'L2' && layer !== 'L3') throw new Error('layer 只能是 L1、L2 或 L3')
+    if (layer !== 'L3' && id === '') throw new Error(`${layer} 层改写必须提供 id / path`)
     if (content === '') throw new Error('content 不能为空')
     if (scope.agentId === '') throw new Error('当前会话尚未选择专家：请先选择专家再改写其记忆')
-    await updateMemory($, api, scope, layer, id, content)
-    await onMemoryUpdated({ layer, id, chars: content.length })
-    return `已改写 ${layer} 记忆 ${id}（${content.length} 字符）。`
+    await updateMemory($, api, scope, layer, id, content, summary)
+    await onMemoryUpdated({ layer, id: layer === 'L3' ? 'core' : id, chars: content.length })
+    return `已改写 ${layer} 记忆 ${layer === 'L3' ? '(核心画像)' : id}（${content.length} 字符）。`
+  }
+
+  if (toolName === FULL_TOOL_NAMES.memoryDelete) {
+    const layer = String(rawInput.layer ?? '').trim().toUpperCase()
+    if (layer !== 'L0' && layer !== 'L1') throw new Error('layer 只能是 L0 或 L1')
+    if (scope.agentId === '') throw new Error('当前会话尚未选择专家：请先选择专家再删除其记忆')
+    const rawIds = Array.isArray(rawInput.ids) ? rawInput.ids : []
+    const ids = rawIds.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 20)
+    if (ids.length === 0) throw new Error('ids 不能为空')
+    await deleteMemoryItems($, api, scope, layer, ids)
+    await onMemoryUpdated({ layer, id: `deleted:${ids.length}`, chars: 0 })
+    return `已删除 ${layer} 记忆 ${ids.length} 条（${ids.join(', ')}）。`
   }
 
   if (toolName === FULL_TOOL_NAMES.skillSearch) {
@@ -298,22 +514,120 @@ export async function executeAssetTool(
     const text = hits
       .map((hit, index) => `${index + 1}. ${hit.name} (id=${hit.skill_id}, v${hit.version ?? '?'})\n   ${hit.description.replace(/\s+/g, ' ')}`)
       .join('\n')
-    return boundIds ? `${text}\n（已按当前专家绑定过滤）` : text
+    return clip(text)
   }
 
   if (toolName === FULL_TOOL_NAMES.skillRead) {
-    let skillId = String(rawInput.skill ?? '').trim()
-    if (skillId === '') throw new Error('skill 不能为空')
-    if (!skillId.startsWith('skl-')) {
-      const hits = await searchSkills($, api, scope.teamId, skillId, 10)
-      const match = hits.find(item => item.name === skillId) ?? hits[0]
-      if (!match) throw new Error(`团队「${scope.teamName}」的技能库里没有匹配「${skillId}」的技能`)
-      skillId = match.skill_id
+    const rawSkill = String(rawInput.skill ?? '').trim()
+    if (rawSkill === '') throw new Error('skill 不能为空')
+    let skillId = rawSkill
+    if (!rawSkill.startsWith('skl-')) {
+      const hits = await searchSkills($, api, scope.teamId, rawSkill, 10)
+      const exact = hits.find(item => item.name.toLowerCase() === rawSkill.toLowerCase()) ?? hits[0]
+      if (!exact) throw new Error(`未找到技能「${rawSkill}」`)
+      skillId = exact.skill_id
     }
     const detail = await getSkill($, api, scope.teamId, skillId)
-    if (detail.content === '') return `技能 ${detail.name} 没有正文内容。`
-    return clip(`# 技能 ${detail.name}（id=${detail.skill_id} v${detail.version ?? '?'}）\n\n${detail.content}`)
+    return clip(`# ${detail.name} (${detail.skill_id}, v${detail.version ?? '?'})\n\n${detail.content}`)
   }
 
-  throw new Error(`Unknown Agent Memory tool: ${toolName}`)
+  if (toolName === FULL_TOOL_NAMES.skillFilesRead) {
+    const skillId = String(rawInput.skill_id ?? '').trim()
+    const path = String(rawInput.path ?? '').trim()
+    if (skillId === '') throw new Error('skill_id 不能为空')
+    if (path === '') throw new Error('path 不能为空')
+    const version = typeof rawInput.version === 'number' && Number.isFinite(rawInput.version)
+      ? Math.max(1, Math.round(rawInput.version))
+      : undefined
+    const file = await readSkillFile($, api, { teamId: scope.teamId, skillId, path, version })
+    return clip(`# ${skillId} :: ${file.path}\n\n${file.content}`)
+  }
+
+  if (toolName === FULL_TOOL_NAMES.skillExtract) {
+    if (scope.agentId === '') throw new Error('当前会话尚未选择专家：请先选择专家再提炼技能')
+    const reason = typeof rawInput.reason === 'string' && rawInput.reason.trim() !== '' ? rawInput.reason.trim() : undefined
+    const summary = typeof rawInput.summary === 'string' ? rawInput.summary.trim() : ''
+    const messages: ConversationEntry[] = []
+    if (options?.recentMessages && options.recentMessages.length > 0) {
+      messages.push(...options.recentMessages)
+    }
+    if (summary !== '') {
+      messages.push({ role: 'assistant', content: summary })
+    }
+    if (messages.length === 0) {
+      throw new Error('当前会话尚无可提炼的对话内容，请先进行对话或传入 summary。')
+    }
+    const res = await extractSkill($, api, scope, {
+      sessionId: options?.sessionId,
+      taskId: options?.taskId,
+      messages,
+      reason,
+    })
+    return `已提交云端 Skill 异步提炼（status=${res.status}${reason ? `, 提示=${reason}` : ''}）。`
+  }
+
+  if (toolName === FULL_TOOL_NAMES.skillCreate) {
+    if (!options?.allowSkillWrite) {
+      throw new Error('云端技能写入开关未开启：请在插件设置或 Agent Memory 侧栏「诊断与开关」中开启「允许模型创建/修补 Skill」。')
+    }
+    if (scope.agentId === '') throw new Error('当前会话尚未选择专家')
+    const name = String(rawInput.name ?? '').trim()
+    const content = String(rawInput.content ?? '').trim()
+    if (name === '') throw new Error('name 不能为空')
+    if (content === '') throw new Error('content 不能为空')
+    const created = await createSkill($, api, scope, { name, content })
+    return `已创建云端 Skill「${created.name}」（id=${created.skillId || 'ok'}, v${created.version ?? 1}）。`
+  }
+
+  if (toolName === FULL_TOOL_NAMES.skillPatch) {
+    if (!options?.allowSkillWrite) {
+      throw new Error('云端技能写入开关未开启：请在插件设置或 Agent Memory 侧栏「诊断与开关」中开启「允许模型创建/修补 Skill」。')
+    }
+    if (scope.agentId === '') throw new Error('当前会话尚未选择专家')
+    const skillId = String(rawInput.skill_id ?? '').trim()
+    const expectedVersion = Number(rawInput.expected_version)
+    const oldString = String(rawInput.old_string ?? '')
+    const newString = String(rawInput.new_string ?? '')
+    if (skillId === '') throw new Error('skill_id 不能为空')
+    if (!Number.isFinite(expectedVersion) || expectedVersion < 1) throw new Error('expected_version 必须为正整数')
+    if (oldString === '') throw new Error('old_string 不能为空')
+    const patched = await patchSkill($, api, scope, {
+      skillId,
+      expectedVersion: Math.round(expectedVersion),
+      oldString,
+      newString,
+      replaceAll: rawInput.replace_all === true,
+    })
+    return `已修补云端 Skill ${patched.skillId}（新版本 v${patched.version ?? expectedVersion + 1}）。`
+  }
+
+  if (toolName === FULL_TOOL_NAMES.skillFilesWrite) {
+    if (!options?.allowSkillWrite) {
+      throw new Error('云端技能写入开关未开启：请在插件设置或 Agent Memory 侧栏「诊断与开关」中开启「允许模型创建/修补 Skill」。')
+    }
+    if (scope.agentId === '') throw new Error('当前会话尚未选择专家')
+    const skillId = String(rawInput.skill_id ?? '').trim()
+    const expectedVersion = Number(rawInput.expected_version)
+    if (skillId === '') throw new Error('skill_id 不能为空')
+    if (!Number.isFinite(expectedVersion) || expectedVersion < 1) throw new Error('expected_version 必须为正整数')
+    const rawFiles = Array.isArray(rawInput.files) ? rawInput.files : []
+    const files: SkillResourceFile[] = rawFiles
+      .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+      .map(entry => ({
+        path: String(entry.path ?? '').trim(),
+        content: String(entry.content ?? ''),
+        encoding: 'utf-8' as const,
+        ...(typeof entry.is_executable === 'boolean' ? { is_executable: entry.is_executable } : {}),
+      }))
+      .filter(file => file.path !== '')
+    if (files.length === 0) throw new Error('files 不能为空')
+    const res = await writeSkillFiles($, api, scope, {
+      skillId,
+      expectedVersion: Math.round(expectedVersion),
+      files,
+    })
+    return `已写入 ${files.length} 个附属文件到云端 Skill ${res.skillId}（v${res.version ?? expectedVersion + 1}）。`
+  }
+
+  throw new Error(`未知工具：${toolName}`)
 }

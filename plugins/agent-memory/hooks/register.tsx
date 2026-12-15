@@ -4,32 +4,65 @@ import type {
   AgentMemoryAgent,
   AgentMemoryBarPicker,
   AgentMemoryBindings,
+  AgentMemoryBorrowedSource,
+  AgentMemoryKnowledgeItem,
   AgentMemoryLayer,
+  AgentMemoryPaneTab,
   AgentMemoryRuntimeToggles,
   AgentMemorySelection,
   AgentMemoryServerDefault,
+  AgentMemoryTask,
   AgentMemoryTeam,
+  AgentMemoryTimeRange,
 } from '../types'
 import {
   addSkillConversation,
+  allocateChatMemory,
+  allocateKnowledge,
   browseMemories,
   checkHealth,
   clearApiCaches,
   createApiContext,
+  createTask,
+  deleteMemoryItems,
+  deleteUserSessionDefault,
+  extractSkill,
   findFirstOwnedAgent,
   findOwnedAgent,
   findOwnedAgentByProject,
+  forceArchiveSkillConversation,
   getAgentBindings,
+  getAgentDetail,
   getAgentProfile,
+  getBlockInfo,
   getIdentity,
   getUserSessionDefault,
   importMemories,
   listAgents,
+  listAllKnowledgeResources,
+  listMemoryGenerationLogs,
+  listSkills,
+  listTasksWithAgents,
   listTeams,
+  listTeamSharedMemories,
   peekCachedAgentProfile,
   readL2Scene,
+  setUserSessionDefault,
+  syncCodeGraph,
+  unbindChatMemory,
+  unbindKnowledge,
+  updateAgentMeta,
+  updateMemory,
+  updateTask,
 } from './api'
 import type { AgentMemoryApiContext, AgentProfileBundle, ConversationEntry } from './api'
+import {
+  importLocalSessionsToAgent,
+  importLocalSkillsToAgent,
+  scanLocalSkills,
+  scanRecentLocalSessions,
+} from './local-import'
+import type { LocalSkillCandidate } from './local-import'
 import {
   effectiveFlags,
   evaluateActivation,
@@ -50,6 +83,7 @@ import {
 import {
   clearSessionSelection,
   initialActivityState,
+  initialAssetsState,
   initialCatalogState,
   initialHealthState,
   initialMemoryState,
@@ -72,16 +106,18 @@ import {
 } from './ui-bar'
 import { renderAgentMemoryPane } from './ui-pane'
 
-const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v7' })
-const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v7' })
-const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v7' })
-const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v7' })
-const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v7' })
-const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v7' })
+const uiAtom = atom({ plugin: 'agent-memory', key: 'ui' } as const, initialUiState, { shape: 'am-v8' })
+const catalogAtom = atom({ plugin: 'agent-memory', key: 'catalog' } as const, initialCatalogState, { shape: 'am-v8' })
+const healthAtom = atom({ plugin: 'agent-memory', key: 'health' } as const, initialHealthState, { shape: 'am-v8' })
+const activityAtom = atom({ plugin: 'agent-memory', key: 'activity' } as const, initialActivityState, { shape: 'am-v8' })
+const memoryAtom = atom({ plugin: 'agent-memory', key: 'memory' } as const, initialMemoryState, { shape: 'am-v8' })
+const assetsAtom = atom({ plugin: 'agent-memory', key: 'assets' } as const, initialAssetsState, { shape: 'am-v8' })
+const togglesAtom = atom({ plugin: 'agent-memory', key: 'toggles' } as const, initialTogglesState, { shape: 'am-v8' })
 
 const PANE_ID = 'agent-memory'
 const TOOL_ENTRY_LIMIT = 30
 const TOOL_CONTENT_LIMIT = 2000
+const SESSION_MESSAGE_LIMIT = 40
 
 const IGNORED_ORIGINS = new Set(['task-notification', 'scheduled-trigger', 'peer'])
 const OUR_TOOL_SET = new Set<string>(Object.values(FULL_TOOL_NAMES))
@@ -114,9 +150,12 @@ type Runtime = {
   barScrollOffset: number
   teams: AgentMemoryTeam[]
   agentsByTeam: Record<string, AgentMemoryAgent[]>
+  tasksByTeam: Record<string, AgentMemoryTask[]>
   selection: AgentMemorySelection | null
+  activeTask: AgentMemoryTask | null
   serverDefault: AgentMemoryServerDefault | null
   bindings: AgentMemoryBindings | null
+  borrowedMemories: AgentMemoryBorrowedSource[]
   toggles: AgentMemoryRuntimeToggles
   currentModel: string
   currentBaseUrl: string
@@ -131,6 +170,8 @@ type Runtime = {
   lastProfileActivityKey: string
   lastContextProfileKey: string
   turnTools: ConversationEntry[]
+  sessionMessages: ConversationEntry[]
+  localSkillsCache: LocalSkillCandidate[]
   learnQueue: Promise<void>
   syncInFlight: Promise<void> | null
 }
@@ -337,6 +378,70 @@ async function loadAgentsForTeam($: EngineInterface, rt: Runtime, teamId: string
   return agents
 }
 
+async function recordActionActivity(
+  $: EngineInterface,
+  label: string,
+  ok: boolean,
+  detail?: string,
+) {
+  try {
+    const now = await $.clock.now()
+    await update($, activityAtom, prev => ({
+      ...prev,
+      action: { at: now, label, ok, ...(detail ? { detail } : {}) },
+    }))
+  } catch {
+    // ignore unload
+  }
+}
+
+async function loadTasksForTeam($: EngineInterface, rt: Runtime, teamId: string, force = false): Promise<AgentMemoryTask[]> {
+  if (teamId === '' || rt.ended) return []
+  const gen = rt.generation
+  try {
+    const tasks = await listTasksWithAgents($, rt.api, teamId, force)
+    if (gen !== rt.generation || rt.ended) return tasks
+    rt.tasksByTeam[teamId] = tasks
+    let activeTask = rt.activeTask && rt.activeTask.teamId === teamId
+      ? (tasks.find(t => t.taskId === rt.activeTask?.taskId) ?? rt.activeTask)
+      : (rt.activeTask?.teamId === teamId ? rt.activeTask : null)
+    if (!activeTask && rt.serverDefault && rt.serverDefault.teamId === teamId && rt.serverDefault.taskId !== '' && rt.serverDefault.taskId !== 'default') {
+      activeTask = tasks.find(t => t.taskId === rt.serverDefault?.taskId) ?? null
+    }
+    rt.activeTask = activeTask
+    await update($, catalogAtom, prev => ({
+      ...prev,
+      tasksByTeam: { ...prev.tasksByTeam, [teamId]: tasks },
+      activeTask,
+    }))
+    return tasks
+  } catch {
+    return rt.tasksByTeam[teamId] ?? []
+  }
+}
+
+async function refreshBorrowedMemories(
+  $: EngineInterface,
+  rt: Runtime,
+  selection: AgentMemorySelection | null,
+  gen: number,
+) {
+  if (gen !== rt.generation || rt.ended) return
+  if (!selection) {
+    rt.borrowedMemories = []
+    await update($, catalogAtom, prev => ({ ...prev, borrowedMemories: [] })).catch(() => {})
+    return
+  }
+  try {
+    const info = await getBlockInfo($, rt.api, selection.teamId, selection.agentId)
+    if (gen !== rt.generation || rt.ended || rt.selection?.agentId !== selection.agentId) return
+    rt.borrowedMemories = info.borrowed
+    await update($, catalogAtom, prev => ({ ...prev, borrowedMemories: info.borrowed }))
+  } catch {
+    // ignore background fetch failure or unload
+  }
+}
+
 async function applySelection(
   $: EngineInterface,
   rt: Runtime,
@@ -354,8 +459,11 @@ async function applySelection(
     })
     : selection
   if (gen !== rt.generation || rt.ended) return stamped
+  const teamChanged = rt.selection?.teamId !== stamped.teamId
   rt.selection = stamped
   rt.bindings = null
+  rt.borrowedMemories = []
+  if (teamChanged) rt.activeTask = null
   rt.activeTeamId = stamped.teamId
   rt.firstTurnConfirmed = true
   rt.sessionSkipped = false
@@ -365,16 +473,27 @@ async function applySelection(
   rt.lastInjectionKey = ''
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
-  await update($, catalogAtom, prev => ({ ...prev, selection: stamped, bindings: null }))
+  await update($, catalogAtom, prev => ({
+    ...prev,
+    selection: stamped,
+    bindings: null,
+    borrowedMemories: [],
+    ...(teamChanged ? { activeTask: null } : {}),
+  }))
   await update($, uiAtom, prev => ({
     ...prev,
     activeTeamId: stamped.teamId,
     barPicker: 'none' as const,
     barSearch: '',
+    barScrollOffset: 0,
+    editingPrompt: false,
     error: '',
   }))
   await update($, memoryAtom, () => initialMemoryState)
+  safeInvalidatePromptContext($)
   void refreshBindings($, rt, stamped, gen)
+  void refreshBorrowedMemories($, rt, stamped, gen)
+  void loadTasksForTeam($, rt, stamped.teamId, false)
   void warmExpertProfile($, rt, stamped, gen)
   return stamped
 }
@@ -387,7 +506,10 @@ async function recordProfileActivity(
   via: 'system' | 'context',
 ) {
   const skillsCount = profile.skillListing ? trimSkillIndex(profile.skillListing).ids.length : 0
-  const key = `${selection.teamId}:${selection.agentId}:${via}:${profile.detail.prompt.length}:${profile.l3Content.length}:${profile.l2Scenes.length}:${skillsCount}`
+  const knowledgeCount = profile.knowledgeItems.length
+  const borrowedCount = profile.borrowedProfiles.length
+  const taskTitle = rt.activeTask?.title ?? ''
+  const key = `${selection.teamId}:${selection.agentId}:${via}:${profile.detail.prompt.length}:${profile.l3Content.length}:${profile.l2Scenes.length}:${skillsCount}:${knowledgeCount}:${borrowedCount}:${taskTitle}`
   if (rt.lastProfileActivityKey === key) return
   rt.lastProfileActivityKey = key
   try {
@@ -403,6 +525,9 @@ async function recordProfileActivity(
         l3Chars: profile.l3Content.length,
         l2Count: profile.l2Scenes.length,
         skillsCount,
+        knowledgeCount,
+        borrowedCount,
+        ...(taskTitle !== '' ? { taskTitle } : {}),
         via,
         ms: profile.ms,
         ...(profile.error ? { error: profile.error } : {}),
@@ -423,7 +548,10 @@ async function warmExpertProfile(
   const flags = effectiveFlags(rt.config, rt.toggles)
   if (!flags.injectMemory) return
   try {
-    await getAgentProfile($, rt.api, selection)
+    await getAgentProfile($, rt.api, selection, {
+      includeKnowledge: flags.knowledgeIndex,
+      includeBorrowed: flags.includeBorrowedMemories,
+    })
     if (gen !== rt.generation || rt.ended || rt.selection?.agentId !== selection.agentId) return
   } catch {
     // Non-fatal background warm-up.
@@ -564,6 +692,8 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
         error: '',
       }))
       void refreshBindings($, rt, selection, gen)
+      void refreshBorrowedMemories($, rt, selection, gen)
+      if (preferredTeamId !== '') void loadTasksForTeam($, rt, preferredTeamId, force)
       void warmExpertProfile($, rt, selection, gen)
     } catch (error) {
       if (gen !== rt.generation || rt.ended) return
@@ -601,7 +731,14 @@ async function resolveToolScope($: EngineInterface, rt: Runtime): Promise<ToolSc
   return { teamId: first.teamId, teamName: first.name, agentId: '', agentName: '' }
 }
 
-async function loadMemoryLayer($: EngineInterface, rt: Runtime, layer: AgentMemoryLayer, query: string, offset = 0) {
+async function loadMemoryLayer(
+  $: EngineInterface,
+  rt: Runtime,
+  layer: AgentMemoryLayer,
+  query: string,
+  offset = 0,
+  overrides?: { timeRange?: AgentMemoryTimeRange; sourceBlockId?: string; sourceName?: string },
+) {
   const selection = rt.selection
   if (!selection) {
     try {
@@ -613,17 +750,49 @@ async function loadMemoryLayer($: EngineInterface, rt: Runtime, layer: AgentMemo
   }
   const gen = rt.generation
   try {
-    await update($, memoryAtom, prev => ({ ...prev, layer, query, loading: true, error: '' }))
-    const result = await browseMemories($, rt.api, selection, layer, query, offset, 20)
-    if (gen !== rt.generation || rt.ended) return
+    const prevState = await read($, memoryAtom)
+    const timeRange = overrides?.timeRange ?? prevState.timeRange
+    const sourceBlockId = overrides?.sourceBlockId !== undefined ? overrides.sourceBlockId : prevState.sourceBlockId
+    const sourceName = overrides?.sourceName !== undefined ? overrides.sourceName : prevState.sourceName
     await update($, memoryAtom, prev => ({
+      ...prev,
       layer,
       query,
+      timeRange,
+      sourceBlockId,
+      sourceName,
+      confirmDeleteId: '',
+      editingItemId: '',
+      editDraft: '',
+      loading: true,
+      error: '',
+    }))
+    const [result, genLogs] = await Promise.all([
+      browseMemories($, rt.api, selection, layer, query, offset, 20, {
+        timeRange,
+        ...(sourceBlockId !== '' ? { blockIdOverride: sourceBlockId } : {}),
+      }),
+      offset === 0 ? listMemoryGenerationLogs($, rt.api, { limit: 8 }) : Promise.resolve(prevState.generationLogs),
+    ])
+    if (gen !== rt.generation || rt.ended) return
+    rt.borrowedMemories = result.borrowed
+    await update($, catalogAtom, prev => ({ ...prev, borrowedMemories: result.borrowed }))
+    await update($, memoryAtom, prev => ({
+      ...prev,
+      layer,
+      query,
+      timeRange,
+      sourceBlockId,
+      sourceName,
       offset,
       items: offset === 0 ? result.items : [...prev.items, ...result.items],
       counts: result.counts ?? prev.counts,
       total: result.total,
       expandedIds: offset === 0 ? [] : prev.expandedIds,
+      confirmDeleteId: '',
+      editingItemId: '',
+      editDraft: '',
+      generationLogs: genLogs,
       loading: false,
       error: '',
     }))
@@ -853,7 +1022,9 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   const sessionId = await getSessionId($, rt)
   await clearSessionSelection($, sessionId)
   rt.selection = null
+  rt.activeTask = null
   rt.bindings = null
+  rt.borrowedMemories = []
   rt.firstTurnConfirmed = true
   rt.sessionSkipped = true
   rt.barPicker = 'none'
@@ -862,12 +1033,13 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.lastInjectionKey = ''
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
-  await update($, catalogAtom, prev => ({ ...prev, selection: null, bindings: null }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+  await update($, catalogAtom, prev => ({ ...prev, selection: null, activeTask: null, bindings: null, borrowedMemories: [] }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, editingPrompt: false }))
   await update($, memoryAtom, () => initialMemoryState)
+  safeInvalidatePromptContext($)
 }
 
-async function openPaneAction($: EngineInterface, rt: Runtime, tab: 'experts' | 'memory' | 'diagnostics') {
+async function openPaneAction($: EngineInterface, rt: Runtime, tab: AgentMemoryPaneTab) {
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.barScrollOffset = 0
@@ -876,6 +1048,8 @@ async function openPaneAction($: EngineInterface, rt: Runtime, tab: 'experts' | 
   if (tab === 'memory') {
     const mem = await read($, memoryAtom)
     void loadMemoryLayer($, rt, mem.layer, mem.query, 0)
+  } else if (tab === 'assets') {
+    void loadAssetsTabAction($, rt, false)
   } else if (tab === 'diagnostics') {
     void runHealthCheck($, rt)
   } else if (rt.configured) {
@@ -894,6 +1068,464 @@ async function toggleFlagAction($: EngineInterface, rt: Runtime, key: keyof Agen
   await update($, togglesAtom, () => nextToggles)
   if (key === 'requireMatchingBaseUrl') {
     await refreshEndpointContext($, rt, { explicitModel: rt.currentModel, syncIfActivated: true })
+  }
+  if (key === 'knowledgeIndex' || key === 'includeBorrowedMemories' || key === 'assetReflection' || key === 'allowSkillWrite' || key === 'allowWikiWrite') {
+    rt.lastContextProfileKey = ''
+    rt.api.profileCache.clear()
+    safeInvalidatePromptContext($)
+  }
+}
+
+async function selectTaskAction($: EngineInterface, rt: Runtime, task: AgentMemoryTask | null) {
+  rt.activeTask = task
+  rt.lastContextProfileKey = ''
+  rt.lastProfileActivityKey = ''
+  await update($, catalogAtom, prev => ({ ...prev, activeTask: task }))
+  safeInvalidatePromptContext($)
+  await recordActionActivity($, task ? `Task: ${task.title}` : 'Task cleared', true)
+}
+
+async function createTaskAction($: EngineInterface, rt: Runtime, title: string, description = ''): Promise<AgentMemoryTask> {
+  const teamId = rt.selection?.teamId || rt.activeTeamId || rt.teams[0]?.teamId || ''
+  if (teamId === '') throw new Error(msg(rt.locale, '请先选择团队或专家。', 'Select a team or expert first.'))
+  const cleanTitle = title.trim()
+  if (cleanTitle === '') throw new Error(msg(rt.locale, '任务标题不能为空。', 'Task title cannot be empty.'))
+  const created = await createTask($, rt.api, {
+    teamId,
+    title: cleanTitle,
+    description: description.trim() || undefined,
+    agentId: rt.selection?.agentId,
+  })
+  const existing = rt.tasksByTeam[teamId] ?? []
+  const nextTasks = [created, ...existing.filter(item => item.taskId !== created.taskId)]
+  rt.tasksByTeam[teamId] = nextTasks
+  rt.activeTask = created
+  rt.lastContextProfileKey = ''
+  await update($, catalogAtom, prev => ({
+    ...prev,
+    tasksByTeam: { ...prev.tasksByTeam, [teamId]: nextTasks },
+    activeTask: created,
+  }))
+  await update($, uiAtom, prev => ({ ...prev, taskDraft: '', error: '' }))
+  safeInvalidatePromptContext($)
+  await recordActionActivity($, `Created task: ${created.title}`, true)
+  return created
+}
+
+async function updateTaskAction($: EngineInterface, rt: Runtime, description: string, title?: string): Promise<AgentMemoryTask> {
+  if (!rt.activeTask) throw new Error(msg(rt.locale, '当前未绑定 Task，请先创建或选择一个 Task。', 'No active task bound; create or select one first.'))
+  const cleanDesc = description.trim()
+  const cleanTitle = title?.trim()
+  await updateTask($, rt.api, {
+    taskId: rt.activeTask.taskId,
+    teamId: rt.activeTask.teamId,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    ...(cleanDesc ? { description: cleanDesc } : {}),
+  })
+  const updated: AgentMemoryTask = {
+    ...rt.activeTask,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
+    ...(cleanDesc ? { description: cleanDesc } : {}),
+  }
+  rt.activeTask = updated
+  rt.lastContextProfileKey = ''
+  const teamId = updated.teamId
+  const nextTasks = (rt.tasksByTeam[teamId] ?? []).map(item => (item.taskId === updated.taskId ? updated : item))
+  rt.tasksByTeam[teamId] = nextTasks
+  await update($, catalogAtom, prev => ({
+    ...prev,
+    tasksByTeam: { ...prev.tasksByTeam, [teamId]: nextTasks },
+    activeTask: updated,
+  }))
+  safeInvalidatePromptContext($)
+  await recordActionActivity($, `Updated task: ${updated.title}`, true)
+  return updated
+}
+
+async function syncSessionAssetsAction($: EngineInterface, rt: Runtime): Promise<string> {
+  clearApiCaches(rt.api)
+  rt.lastInjectionKey = ''
+  rt.lastContextProfileKey = ''
+  rt.lastProfileActivityKey = ''
+  await syncCatalog($, rt, true)
+  const selection = rt.selection
+  if (selection) {
+    const flags = effectiveFlags(rt.config, rt.toggles)
+    const profile = await getAgentProfile($, rt.api, selection, {
+      force: true,
+      includeKnowledge: flags.knowledgeIndex,
+      includeBorrowed: flags.includeBorrowedMemories,
+    })
+    await refreshBindings($, rt, selection, rt.generation)
+    await refreshBorrowedMemories($, rt, selection, rt.generation)
+    await loadTasksForTeam($, rt, selection.teamId, true)
+    safeInvalidatePromptContext($)
+    safeInvalidateUi($)
+    const detail = msg(
+      rt.locale,
+      `已刷新「${selection.agentName}」资产：Prompt ${profile.detail.prompt.length}字 · L3 ${profile.l3Content.length}字 · L2 ${profile.l2Scenes.length}篇 · 知识 ${profile.knowledgeItems.length}个 · 借入记忆 ${profile.borrowedProfiles.length}个`,
+      `Synced "${selection.agentName}": prompt ${profile.detail.prompt.length}c · L3 ${profile.l3Content.length}c · L2 ${profile.l2Scenes.length} · knowledge ${profile.knowledgeItems.length} · borrowed ${profile.borrowedProfiles.length}`,
+    )
+    await recordActionActivity($, 'Sync', true, detail)
+    return detail
+  }
+  safeInvalidateUi($)
+  const fallback = msg(rt.locale, '已刷新团队与专家目录。', 'Synced team and expert catalog.')
+  await recordActionActivity($, 'Sync', true)
+  return fallback
+}
+
+async function createSkillFromSessionAction($: EngineInterface, rt: Runtime, reason = ''): Promise<string> {
+  const selection = await ensureSelection($, rt)
+  if (!selection) throw new Error(msg(rt.locale, '当前未选择专家，无法提炼技能。', 'Select an expert first before extracting a skill.'))
+  const sessionId = await getSessionId($, rt)
+  const cleanReason = reason.trim() || undefined
+  const messages = rt.sessionMessages.slice(-SESSION_MESSAGE_LIMIT)
+  if (messages.length > 0) {
+    const res = await extractSkill($, rt.api, selection, {
+      sessionId,
+      taskId: rt.activeTask?.taskId,
+      messages,
+      reason: cleanReason,
+    })
+    const text = msg(
+      rt.locale,
+      `已提交当前会话（${messages.length} 条记录）给内核异步提炼 Skill（status=${res.status}${cleanReason ? `，提示：${cleanReason}` : ''}）。`,
+      `Submitted ${messages.length} session entries for async skill extraction (status=${res.status}).`,
+    )
+    await recordActionActivity($, 'Create Skill', true, res.status)
+    return text
+  }
+  const archived = await forceArchiveSkillConversation($, rt.api, selection, {
+    sessionId,
+    reason: cleanReason,
+  })
+  const text = msg(
+    rt.locale,
+    `已触发服务端会话归档并开始提炼 Skill（status=${archived.status}）。`,
+    `Triggered server session archive for skill extraction (status=${archived.status}).`,
+  )
+  await recordActionActivity($, 'Create Skill', true, archived.status)
+  return text
+}
+
+async function lockServerDefaultAction($: EngineInterface, rt: Runtime): Promise<string> {
+  const selection = await ensureSelection($, rt)
+  if (!selection) throw new Error(msg(rt.locale, '请先选择一个专家再保存为服务端默认。', 'Select an expert first.'))
+  const taskId = rt.activeTask?.taskId || 'default'
+  await setUserSessionDefault($, rt.api, {
+    teamId: selection.teamId,
+    agentId: selection.agentId,
+    taskId,
+  })
+  rt.serverDefault = {
+    teamId: selection.teamId,
+    teamName: selection.teamName,
+    agentId: selection.agentId,
+    agentName: selection.agentName,
+    taskId,
+  }
+  await update($, catalogAtom, prev => ({ ...prev, serverDefault: rt.serverDefault }))
+  const text = msg(
+    rt.locale,
+    `已将「${selection.teamName} / ${selection.agentName}${rt.activeTask ? ` · Task: ${rt.activeTask.title}` : ''}」保存为服务端账户级默认配置。`,
+    `Saved "${selection.teamName} / ${selection.agentName}" as account server default.`,
+  )
+  await recordActionActivity($, 'Lock default', true)
+  return text
+}
+
+async function unlockServerDefaultAction($: EngineInterface, rt: Runtime): Promise<string> {
+  await deleteUserSessionDefault($, rt.api)
+  rt.serverDefault = null
+  await update($, catalogAtom, prev => ({ ...prev, serverDefault: null }))
+  const text = msg(
+    rt.locale,
+    '已解除服务端账户级默认配置（不影响当前会话）。',
+    'Cleared account server default (current session unchanged).',
+  )
+  await recordActionActivity($, 'Unlock default', true)
+  return text
+}
+
+async function updateAgentPromptAction(
+  $: EngineInterface,
+  rt: Runtime,
+  patch: { description?: string; prompt?: string },
+): Promise<string> {
+  const selection = await ensureSelection($, rt)
+  if (!selection) throw new Error(msg(rt.locale, '请先选择专家。', 'Select an expert first.'))
+  await updateAgentMeta($, rt.api, {
+    agentId: selection.agentId,
+    ...(patch.description !== undefined ? { description: patch.description } : {}),
+    ...(patch.prompt !== undefined ? { prompt: patch.prompt } : {}),
+  })
+  rt.lastContextProfileKey = ''
+  rt.lastProfileActivityKey = ''
+  await update($, uiAtom, prev => ({ ...prev, editingPrompt: false, error: '' }))
+  safeInvalidatePromptContext($)
+  void syncCatalog($, rt, true)
+  const text = msg(
+    rt.locale,
+    `已更新专家「${selection.agentName}」的配置并清除旧缓存。`,
+    `Updated expert "${selection.agentName}" and invalidated cached profile.`,
+  )
+  await recordActionActivity($, 'Update expert', true)
+  return text
+}
+
+async function loadAssetsTabAction($: EngineInterface, rt: Runtime, force = false): Promise<void> {
+  const selection = rt.selection
+  const teamId = selection?.teamId || rt.activeTeamId || rt.teams[0]?.teamId || ''
+  if (!rt.configured || teamId === '' || rt.ended) {
+    await update($, assetsAtom, prev => ({ ...prev, loading: false, error: '' })).catch(() => {})
+    return
+  }
+  const gen = rt.generation
+  try {
+    await update($, assetsAtom, prev => ({ ...prev, loading: true, error: '' }))
+    if (force) {
+      rt.api.knowledgeCache.delete(teamId)
+      if (selection) {
+        rt.api.bindingsCache.delete(selection.agentId)
+        rt.api.blocksCache.delete(`${selection.teamId}:${selection.agentId}`)
+      }
+    }
+    const [allKnowledge, bindings, skills, blockInfo] = await Promise.all([
+      listAllKnowledgeResources($, rt.api).catch(() => []),
+      selection ? getAgentBindings($, rt.api, selection.agentId, force) : Promise.resolve(null),
+      selection ? listSkills($, rt.api, selection.teamId, selection.agentId).catch(() => []) : Promise.resolve([]),
+      selection ? getBlockInfo($, rt.api, selection.teamId, selection.agentId, force).catch(() => null) : Promise.resolve(null),
+    ])
+    const borrowedSet = new Set((blockInfo?.borrowed ?? []).map(item => item.blockId))
+    const sharedMemories = await listTeamSharedMemories($, rt.api, teamId, borrowedSet, blockInfo?.blockId ?? '').catch(() => [])
+    if (gen !== rt.generation || rt.ended) return
+
+    const boundKnowledgeIds = new Set([...(bindings?.wikis ?? []), ...(bindings?.graphs ?? [])])
+    const knowledge: AgentMemoryKnowledgeItem[] = allKnowledge.map(item => ({
+      knowledgeId: item.knowledge_id,
+      name: item.name,
+      type: item.type,
+      serviceUrl: item.service_url,
+      summary: item.summary,
+      repoUrl: item.repo_url,
+      branch: item.branch,
+      updatedAt: item.updated_at ?? item.created_at,
+      bound: boundKnowledgeIds.has(item.knowledge_id),
+    }))
+    knowledge.sort((a, b) => Number(b.bound) - Number(a.bound))
+
+    if (blockInfo) {
+      rt.borrowedMemories = blockInfo.borrowed
+      await update($, catalogAtom, prev => ({
+        ...prev,
+        ...(bindings ? { bindings } : {}),
+        borrowedMemories: blockInfo.borrowed,
+      }))
+    }
+    await update($, assetsAtom, prev => ({
+      ...prev,
+      knowledge,
+      skills,
+      sharedMemories,
+      loading: false,
+      error: '',
+    }))
+  } catch (error) {
+    if (gen !== rt.generation || rt.ended) return
+    await update($, assetsAtom, prev => ({ ...prev, loading: false, error: errorMessage(error) })).catch(() => {})
+  }
+}
+
+async function toggleKnowledgeBindAction($: EngineInterface, rt: Runtime, knowledgeId: string, currentlyBound: boolean) {
+  const selection = rt.selection
+  if (!selection) return
+  await update($, assetsAtom, prev => ({ ...prev, busyKey: `k:${knowledgeId}`, notice: '', error: '' }))
+  try {
+    if (currentlyBound) {
+      await unbindKnowledge($, rt.api, { teamId: selection.teamId, agentId: selection.agentId, knowledgeId })
+    } else {
+      await allocateKnowledge($, rt.api, { teamId: selection.teamId, agentId: selection.agentId, knowledgeId })
+    }
+    rt.lastContextProfileKey = ''
+    safeInvalidatePromptContext($)
+    await update($, assetsAtom, prev => ({
+      ...prev,
+      busyKey: '',
+      notice: currentlyBound
+        ? msg(rt.locale, `已解绑知识资产 ${knowledgeId}`, `Unbound ${knowledgeId}`)
+        : msg(rt.locale, `已绑定知识资产 ${knowledgeId}`, `Bound ${knowledgeId}`),
+    }))
+    await loadAssetsTabAction($, rt, true)
+  } catch (error) {
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', error: errorMessage(error) }))
+  }
+}
+
+async function syncCodeGraphAction($: EngineInterface, rt: Runtime, codeGraphId: string) {
+  await update($, assetsAtom, prev => ({ ...prev, busyKey: `sync:${codeGraphId}`, notice: '', error: '' }))
+  try {
+    await syncCodeGraph($, rt.api, codeGraphId)
+    await update($, assetsAtom, prev => ({
+      ...prev,
+      busyKey: '',
+      notice: msg(rt.locale, `已触发代码图谱 ${codeGraphId} 重新同步索引`, `Triggered sync for ${codeGraphId}`),
+    }))
+    await recordActionActivity($, `Sync ${codeGraphId}`, true)
+    await loadAssetsTabAction($, rt, true)
+  } catch (error) {
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', error: errorMessage(error) }))
+  }
+}
+
+async function toggleBorrowMemoryAction($: EngineInterface, rt: Runtime, blockId: string, currentlyBorrowed: boolean) {
+  const selection = rt.selection
+  if (!selection) return
+  await update($, assetsAtom, prev => ({ ...prev, busyKey: `m:${blockId}`, notice: '', error: '' }))
+  try {
+    if (currentlyBorrowed) {
+      await unbindChatMemory($, rt.api, { teamId: selection.teamId, agentId: selection.agentId, blockId })
+    } else {
+      await allocateChatMemory($, rt.api, { teamId: selection.teamId, agentId: selection.agentId, blockId })
+    }
+    rt.lastContextProfileKey = ''
+    safeInvalidatePromptContext($)
+    await update($, assetsAtom, prev => ({
+      ...prev,
+      busyKey: '',
+      notice: currentlyBorrowed
+        ? msg(rt.locale, `已解绑借入记忆 ${blockId}`, `Unbound borrowed memory ${blockId}`)
+        : msg(rt.locale, `已借入共享记忆 ${blockId}`, `Borrowed shared memory ${blockId}`),
+    }))
+    await loadAssetsTabAction($, rt, true)
+  } catch (error) {
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', error: errorMessage(error) }))
+  }
+}
+
+async function scanLocalSkillsAction($: EngineInterface, rt: Runtime): Promise<LocalSkillCandidate[]> {
+  await update($, assetsAtom, prev => ({ ...prev, busyKey: 'scan-local', notice: '', error: '' }))
+  try {
+    const found = await scanLocalSkills($, rt.workspaceKey)
+    rt.localSkillsCache = found
+    await update($, assetsAtom, prev => ({
+      ...prev,
+      localSkills: found.map(({ name, description, path, scope, resourceCount }) => ({
+        name,
+        description,
+        path,
+        scope,
+        resourceCount,
+      })),
+      busyKey: '',
+      notice: msg(rt.locale, `扫描到 ${found.length} 个本地 Claude Code Skill`, `Found ${found.length} local Claude Code skills`),
+    }))
+    return found
+  } catch (error) {
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', error: errorMessage(error) }))
+    return []
+  }
+}
+
+async function importLocalAssetsAction(
+  $: EngineInterface,
+  rt: Runtime,
+  mode: 'skills' | 'sessions' | 'all',
+): Promise<string> {
+  const selection = await ensureSelection($, rt)
+  if (!selection) throw new Error(msg(rt.locale, '请先选择一个专家再执行导入。', 'Select an expert before importing.'))
+  await update($, assetsAtom, prev => ({ ...prev, busyKey: `import-${mode}`, notice: '', error: '' }))
+  const parts: string[] = []
+  try {
+    if (mode === 'skills' || mode === 'all') {
+      const skills = rt.localSkillsCache.length > 0 ? rt.localSkillsCache : await scanLocalSkills($, rt.workspaceKey)
+      rt.localSkillsCache = skills
+      if (skills.length === 0) {
+        parts.push(msg(rt.locale, '未发现本地 Skill', 'No local skills found'))
+      } else {
+        const res = await importLocalSkillsToAgent($, rt.api, selection, skills)
+        parts.push(
+          msg(
+            rt.locale,
+            `Skill：导入 ${res.imported.length} 个，跳过重复 ${res.skipped.length} 个${res.failed.length > 0 ? `，失败 ${res.failed.length} 个` : ''}`,
+            `Skills: imported ${res.imported.length}, skipped ${res.skipped.length}${res.failed.length > 0 ? `, failed ${res.failed.length}` : ''}`,
+          ),
+        )
+      }
+    }
+    if (mode === 'sessions' || mode === 'all') {
+      const sessions = await scanRecentLocalSessions($, 5)
+      if (sessions.length === 0) {
+        parts.push(msg(rt.locale, '未发现本地历史会话', 'No local sessions found'))
+      } else {
+        const res = await importLocalSessionsToAgent($, rt.api, selection, sessions)
+        parts.push(
+          msg(
+            rt.locale,
+            `会话：导入 ${res.imported} 个（共 ${res.messages} 条消息）${res.failed.length > 0 ? `，失败 ${res.failed.length} 个` : ''}`,
+            `Sessions: imported ${res.imported} (${res.messages} msgs)${res.failed.length > 0 ? `, failed ${res.failed.length}` : ''}`,
+          ),
+        )
+      }
+    }
+    const summary = parts.join('；')
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', notice: summary, error: '' }))
+    await recordActionActivity($, 'Local import', true, summary)
+    void loadAssetsTabAction($, rt, true)
+    return summary
+  } catch (error) {
+    const errText = errorMessage(error)
+    await update($, assetsAtom, prev => ({ ...prev, busyKey: '', error: errText }))
+    throw error
+  }
+}
+
+async function deleteMemoryRowAction($: EngineInterface, rt: Runtime, layer: 'L0' | 'L1', itemId: string) {
+  const selection = rt.selection
+  if (!selection || itemId === '') return
+  const mem = await read($, memoryAtom)
+  if (mem.confirmDeleteId !== itemId) {
+    await update($, memoryAtom, prev => ({ ...prev, confirmDeleteId: itemId }))
+    return
+  }
+  try {
+    await deleteMemoryItems($, rt.api, selection, layer, [itemId])
+    await update($, memoryAtom, prev => ({
+      ...prev,
+      confirmDeleteId: '',
+      items: prev.items.filter(item => item.id !== itemId),
+      total: prev.total !== null ? Math.max(0, prev.total - 1) : null,
+    }))
+    await recordActionActivity($, `Deleted ${layer}`, true, itemId)
+  } catch (error) {
+    await update($, memoryAtom, prev => ({ ...prev, confirmDeleteId: '', error: errorMessage(error) }))
+  }
+}
+
+async function saveMemoryEditAction($: EngineInterface, rt: Runtime, layer: 'L1' | 'L2' | 'L3', itemId: string, content: string) {
+  const selection = rt.selection
+  const clean = content.trim()
+  if (!selection || clean === '') return
+  try {
+    await updateMemory($, rt.api, selection, layer, itemId, clean)
+    const now = await $.clock.now()
+    await update($, activityAtom, prev => ({
+      ...prev,
+      update: { at: now, layer, id: layer === 'L3' ? 'core' : itemId, chars: clean.length },
+    }))
+    await update($, memoryAtom, prev => ({
+      ...prev,
+      editingItemId: '',
+      editDraft: '',
+      items: prev.items.map(item =>
+        (layer === 'L3' || item.id === itemId) ? { ...item, body: clean } : item,
+      ),
+    }))
+    rt.lastContextProfileKey = ''
+    rt.api.profileCache.delete(`${selection.teamId}:${selection.agentId}`)
+    safeInvalidatePromptContext($)
+  } catch (error) {
+    await update($, memoryAtom, prev => ({ ...prev, error: errorMessage(error) }))
   }
 }
 
@@ -929,7 +1561,7 @@ async function toggleMemoryExpandAction($: EngineInterface, rt: Runtime, itemKey
       const selection = rt.selection
       const path = target.id.trim()
       try {
-        const scene = await readL2Scene($, rt.api, selection, path)
+        const scene = await readL2Scene($, rt.api, selection, path, prev.sourceBlockId || undefined)
         if (gen !== rt.generation || rt.ended) return
         await update($, memoryAtom, state => {
           if (state.layer !== 'L2') return state
@@ -1047,9 +1679,12 @@ export const register: Register = (on, options) => {
     barScrollOffset: 0,
     teams: [],
     agentsByTeam: {},
+    tasksByTeam: {},
     selection: null,
+    activeTask: null,
     serverDefault: null,
     bindings: null,
+    borrowedMemories: [],
     toggles: {},
     currentModel: '',
     currentBaseUrl: '',
@@ -1064,6 +1699,8 @@ export const register: Register = (on, options) => {
     lastProfileActivityKey: '',
     lastContextProfileKey: '',
     turnTools: [],
+    sessionMessages: [],
+    localSkillsCache: [],
     learnQueue: Promise.resolve(),
     syncInFlight: null,
   }
@@ -1093,10 +1730,14 @@ export const register: Register = (on, options) => {
     rt.lastProfileActivityKey = ''
     rt.lastContextProfileKey = ''
     rt.turnTools = []
+    rt.sessionMessages = []
     rt.teams = []
     rt.agentsByTeam = {}
+    rt.tasksByTeam = {}
+    rt.activeTask = null
     rt.serverDefault = null
     rt.bindings = null
+    rt.borrowedMemories = []
     rt.syncInFlight = null
 
     const [lcAll, lcMessages, lang, baseUrlRaw, currentModel, modelLabels, persisted] = await Promise.all([
@@ -1172,6 +1813,7 @@ export const register: Register = (on, options) => {
     await update($, activityAtom, () => initialActivityState)
     await update($, healthAtom, () => initialHealthState)
     await update($, memoryAtom, () => initialMemoryState)
+    await update($, assetsAtom, () => initialAssetsState)
 
     await $.command.register({
       name: 'expert',
@@ -1301,13 +1943,22 @@ export const register: Register = (on, options) => {
     if (!selection) return base
 
     const sessionId = await getSessionId($, rt)
-    const profileKey = `${sessionId}:${selection.agentId}`
+    const profileKey = `${sessionId}:${selection.agentId}:${rt.activeTask?.taskId ?? ''}:${Number(flags.knowledgeIndex)}:${Number(flags.includeBorrowedMemories)}:${Number(flags.assetReflection)}`
     if (rt.lastContextProfileKey === profileKey) return base
 
-    const profile = await getAgentProfile($, rt.api, selection)
+    const profile = await getAgentProfile($, rt.api, selection, {
+      includeKnowledge: flags.knowledgeIndex,
+      includeBorrowed: flags.includeBorrowedMemories,
+    })
     const profileText = formatExpertProfileSection(selection, profile, {
+      task: rt.activeTask,
       includeSkillIndex: rt.config.skillIndex,
+      includeKnowledgeIndex: flags.knowledgeIndex,
+      includeBorrowedMemories: flags.includeBorrowedMemories,
       enableTools: rt.config.enableTools,
+      allowSkillWrite: flags.allowSkillWrite,
+      allowWikiWrite: flags.allowWikiWrite,
+      assetReflection: flags.assetReflection,
     })
     if (profileText === '') return base
 
@@ -1341,18 +1992,27 @@ export const register: Register = (on, options) => {
     if (!selection) return base
 
     const sessionId = await getSessionId($, rt)
-    const profileKey = `${sessionId}:${selection.agentId}`
+    const profileKey = `${sessionId}:${selection.agentId}:${rt.activeTask?.taskId ?? ''}:${Number(flags.knowledgeIndex)}:${Number(flags.includeBorrowedMemories)}:${Number(flags.assetReflection)}`
     // Avoid duplicating the profile if prompt.submit already delivered it in context for this exact (session, expert).
     if (!isAnalysis && rt.lastContextProfileKey === profileKey) return base
 
     const profile = isAnalysis
       ? peekCachedAgentProfile(rt.api, selection)
-      : await getAgentProfile($, rt.api, selection)
+      : await getAgentProfile($, rt.api, selection, {
+        includeKnowledge: flags.knowledgeIndex,
+        includeBorrowed: flags.includeBorrowedMemories,
+      })
     if (!profile) return base
 
     const profileText = formatExpertProfileSection(selection, profile, {
+      task: rt.activeTask,
       includeSkillIndex: rt.config.skillIndex,
+      includeKnowledgeIndex: flags.knowledgeIndex,
+      includeBorrowedMemories: flags.includeBorrowedMemories,
       enableTools: rt.config.enableTools,
+      allowSkillWrite: flags.allowSkillWrite,
+      allowWikiWrite: flags.allowWikiWrite,
+      assetReflection: flags.assetReflection,
     })
     if (profileText === '') return base
 
@@ -1441,8 +2101,13 @@ export const register: Register = (on, options) => {
     if (rt.lastInjectionKey === dedupeKey) return next(e)
 
     const [profileRes, recall] = await Promise.all([
-      getAgentProfile($, rt.api, selection).catch(() => null),
-      buildDynamicRecallContext($, rt.api, selection, query, rt.config.layers),
+      getAgentProfile($, rt.api, selection, {
+        includeKnowledge: flags.knowledgeIndex,
+        includeBorrowed: flags.includeBorrowedMemories,
+      }).catch(() => null),
+      buildDynamicRecallContext($, rt.api, selection, query, rt.config.layers, {
+        includeBorrowed: flags.includeBorrowedMemories,
+      }),
     ])
 
     const now = await $.clock.now()
@@ -1462,11 +2127,17 @@ export const register: Register = (on, options) => {
     const contextBlocks: string[] = []
     // Inject expert identity (<session_context>), L3 core memory, L2 scene index & skills immediately on Turn 1
     // (and after any expert switch or compaction) unless prompt.compose is actively handling system injection.
-    const profileKey = `${sessionId}:${selection.agentId}`
+    const profileKey = `${sessionId}:${selection.agentId}:${rt.activeTask?.taskId ?? ''}:${Number(flags.knowledgeIndex)}:${Number(flags.includeBorrowedMemories)}:${Number(flags.assetReflection)}`
     if (profileRes && !rt.composeObserved && rt.lastContextProfileKey !== profileKey) {
       const profileText = formatExpertProfileSection(selection, profileRes, {
+        task: rt.activeTask,
         includeSkillIndex: rt.config.skillIndex,
+        includeKnowledgeIndex: flags.knowledgeIndex,
+        includeBorrowedMemories: flags.includeBorrowedMemories,
         enableTools: rt.config.enableTools,
+        allowSkillWrite: flags.allowSkillWrite,
+        allowWikiWrite: flags.allowWikiWrite,
+        assetReflection: flags.assetReflection,
       })
       if (profileText !== '') {
         contextBlocks.push(profileText)
@@ -1501,12 +2172,21 @@ export const register: Register = (on, options) => {
     if (OUR_TOOL_SET.has(e.tool)) {
       try {
         const scope = await resolveToolScope($, rt)
+        const flags = effectiveFlags(rt.config, rt.toggles)
+        const sessionId = await getSessionId($, rt)
         const text = await executeAssetTool($, rt.api, scope, e.tool, toolArgs, async record => {
           const now = await $.clock.now()
           await update($, activityAtom, prev => ({
             ...prev,
             update: { at: now, ...record },
           }))
+        }, {
+          includeBorrowedMemories: flags.includeBorrowedMemories,
+          allowSkillWrite: flags.allowSkillWrite,
+          allowWikiWrite: flags.allowWikiWrite,
+          sessionId,
+          taskId: rt.activeTask?.taskId,
+          recentMessages: rt.sessionMessages,
         })
         return { result: text }
       } catch (error) {
@@ -1517,35 +2197,32 @@ export const register: Register = (on, options) => {
     const result = await next(e)
 
     if (rt.configured && isEndpointActive(rt) && e.agentId === undefined && rt.turnTools.length < TOOL_ENTRY_LIMIT) {
-      const flags = effectiveFlags(rt.config, rt.toggles)
-      if (flags.skillLearning) {
-        const callId = e.tool_use_id || `tool-${rt.turnTools.length + 1}`
-        let argsText = ''
-        try {
-          argsText = JSON.stringify(toolArgs).slice(0, TOOL_CONTENT_LIMIT)
-        } catch {
-          argsText = ''
-        }
+      const callId = e.tool_use_id || `tool-${rt.turnTools.length + 1}`
+      let argsText = ''
+      try {
+        argsText = JSON.stringify(toolArgs).slice(0, TOOL_CONTENT_LIMIT)
+      } catch {
+        argsText = ''
+      }
+      rt.turnTools.push({
+        role: 'tool_call',
+        tool_name: e.tool,
+        tool_call_id: callId,
+        content: `${e.tool}(${argsText})`,
+      })
+      if (rt.turnTools.length < TOOL_ENTRY_LIMIT) {
+        const outText = 'deny' in result && result.deny
+          ? result.deny
+          : typeof result.text === 'string'
+            ? result.text
+            : typeof result.result === 'string'
+              ? result.result
+              : ''
         rt.turnTools.push({
-          role: 'tool_call',
-          tool_name: e.tool,
+          role: 'tool_result',
           tool_call_id: callId,
-          content: `${e.tool}(${argsText})`,
+          content: outText.trim().slice(0, TOOL_CONTENT_LIMIT),
         })
-        if (rt.turnTools.length < TOOL_ENTRY_LIMIT) {
-          const outText = 'deny' in result && result.deny
-            ? result.deny
-            : typeof result.text === 'string'
-              ? result.text
-              : typeof result.result === 'string'
-                ? result.result
-                : ''
-          rt.turnTools.push({
-            role: 'tool_result',
-            tool_call_id: callId,
-            content: outText.trim().slice(0, TOOL_CONTENT_LIMIT),
-          })
-        }
       }
     }
 
@@ -1563,6 +2240,14 @@ export const register: Register = (on, options) => {
     const capturedTools = rt.turnTools.slice()
     rt.lastUserText = ''
     rt.turnTools = []
+
+    // Always keep a bounded rolling transcript buffer for on-demand /expert create-skill & am_skill_extract.
+    if (userText !== '') rt.sessionMessages.push({ role: 'user', content: userText.slice(0, 6000) })
+    for (const toolEntry of capturedTools.slice(0, 10)) rt.sessionMessages.push(toolEntry)
+    if (assistantText !== '') rt.sessionMessages.push({ role: 'assistant', content: assistantText.slice(0, 6000) })
+    if (rt.sessionMessages.length > SESSION_MESSAGE_LIMIT) {
+      rt.sessionMessages = rt.sessionMessages.slice(-SESSION_MESSAGE_LIMIT)
+    }
 
     const flags = effectiveFlags(rt.config, rt.toggles)
     if (!flags.writeMemory && !flags.skillLearning) return result
@@ -1671,6 +2356,244 @@ export const register: Register = (on, options) => {
       return { text: lines.join('\n') }
     }
 
+    if (cmd === 'sync') {
+      try {
+        const text = await syncSessionAssetsAction($, rt)
+        return { text }
+      } catch (error) {
+        return { text: msg(locale, `同步失败：${errorMessage(error)}`, `Sync failed: ${errorMessage(error)}`) }
+      }
+    }
+
+    if (cmd === 'create-skill' || cmd === 'skill') {
+      try {
+        const text = await createSkillFromSessionAction($, rt, arg)
+        return { text }
+      } catch (error) {
+        return { text: msg(locale, `技能提炼失败：${errorMessage(error)}`, `Skill extraction failed: ${errorMessage(error)}`) }
+      }
+    }
+
+    if (cmd === 'lock' || cmd === 'config-lock') {
+      try {
+        const text = await lockServerDefaultAction($, rt)
+        return { text }
+      } catch (error) {
+        return { text: msg(locale, `保存默认失败：${errorMessage(error)}`, `Failed to lock default: ${errorMessage(error)}`) }
+      }
+    }
+
+    if (cmd === 'unlock' || cmd === 'config-unlock') {
+      try {
+        const text = await unlockServerDefaultAction($, rt)
+        return { text }
+      } catch (error) {
+        return { text: msg(locale, `解除默认失败：${errorMessage(error)}`, `Failed to unlock default: ${errorMessage(error)}`) }
+      }
+    }
+
+    if (cmd === 'reflect' || cmd === 'reflection') {
+      const mode = arg.toLowerCase()
+      const current = effectiveFlags(rt.config, rt.toggles).assetReflection
+      const nextVal = mode === 'on' || mode === 'true' ? true : mode === 'off' || mode === 'false' ? false : !current
+      if (nextVal !== current) {
+        await toggleFlagAction($, rt, 'assetReflection')
+      }
+      return {
+        text: nextVal
+          ? msg(locale, '已开启资产效果反思模式（<asset_reflection>），回答末尾将附带简短资产复盘。', 'Asset reflection mode enabled (<asset_reflection>).')
+          : msg(locale, '已关闭资产效果反思模式。', 'Asset reflection mode disabled.'),
+      }
+    }
+
+    if (cmd === 'task') {
+      const [taskSub, ...taskRest] = arg.split(/\s+/).filter(Boolean)
+      const subCmd = (taskSub ?? 'list').toLowerCase()
+      const subArg = taskRest.join(' ').trim()
+      const teamId = rt.selection?.teamId || rt.activeTeamId || rt.teams[0]?.teamId || ''
+
+      if (subCmd === 'clear' || subCmd === 'none' || subCmd === 'off') {
+        await selectTaskAction($, rt, null)
+        return { text: msg(locale, '已取消当前会话的 Task 绑定。', 'Cleared active task binding.') }
+      }
+
+      if (subCmd === 'create' || subCmd === 'new') {
+        if (subArg === '') {
+          return { text: msg(locale, '用法：/expert task create <标题> [| 描述]', 'Usage: /expert task create <title> [| description]') }
+        }
+        const [rawTitle, ...descParts] = subArg.split('|')
+        try {
+          const created = await createTaskAction($, rt, rawTitle ?? '', descParts.join('|'))
+          return {
+            text: msg(
+              locale,
+              `已创建并绑定 Task：「${created.title}」（${created.taskId}）`,
+              `Created & bound task: "${created.title}" (${created.taskId})`,
+            ),
+          }
+        } catch (error) {
+          return { text: msg(locale, `创建 Task 失败：${errorMessage(error)}`, `Create task failed: ${errorMessage(error)}`) }
+        }
+      }
+
+      if (subCmd === 'update') {
+        if (subArg === '') {
+          return { text: msg(locale, '用法：/expert task update <新描述>', 'Usage: /expert task update <new description>') }
+        }
+        try {
+          const updated = await updateTaskAction($, rt, subArg)
+          return {
+            text: msg(
+              locale,
+              `已更新 Task「${updated.title}」描述。`,
+              `Updated task "${updated.title}" description.`,
+            ),
+          }
+        } catch (error) {
+          return { text: msg(locale, `更新 Task 失败：${errorMessage(error)}`, `Update task failed: ${errorMessage(error)}`) }
+        }
+      }
+
+      await syncCatalog($, rt, false)
+      const effectiveTeamId = teamId || rt.selection?.teamId || rt.teams[0]?.teamId || ''
+      const tasks = effectiveTeamId ? await loadTasksForTeam($, rt, effectiveTeamId, true) : []
+
+      if (subCmd === 'use' || subCmd === 'pick' || subCmd === 'select') {
+        if (subArg === '') {
+          return { text: msg(locale, '用法：/expert task use <任务名或ID>', 'Usage: /expert task use <task title or id>') }
+        }
+        const needle = subArg.toLowerCase()
+        const exact = tasks.find(t => t.taskId.toLowerCase() === needle || t.title.toLowerCase() === needle)
+        const match = exact ?? tasks.find(t => `${t.title} ${t.description} ${t.taskId}`.toLowerCase().includes(needle))
+        if (!match) {
+          return { text: msg(locale, `未找到匹配「${subArg}」的 Task。`, `No task matching "${subArg}".`) }
+        }
+        await selectTaskAction($, rt, match)
+        return {
+          text: msg(
+            locale,
+            `已绑定 Task：「${match.title}」（${match.taskId}）`,
+            `Bound task: "${match.title}" (${match.taskId})`,
+          ),
+        }
+      }
+
+      if (tasks.length === 0) {
+        return { text: msg(locale, '当前团队暂无活跃 Task，可用 `/expert task create <标题>` 新建。', 'No active tasks in this team.') }
+      }
+      const lines = tasks.slice(0, 20).map(task => {
+        const mark = rt.activeTask?.taskId === task.taskId ? '*' : '-'
+        const desc = task.description ? ` — ${task.description.replace(/\s+/g, ' ').slice(0, 80)}` : ''
+        return `${mark} ${task.title} (${task.taskId}, ${task.status})${desc}`
+      })
+      return { text: lines.join('\n') }
+    }
+
+    if (cmd === 'prompt') {
+      const selection = await ensureSelection($, rt)
+      if (!selection) {
+        return { text: msg(locale, '请先选择一个专家。', 'Select an expert first.') }
+      }
+      const [pSub, ...pRest] = arg.split(/\s+/).filter(Boolean)
+      const pCmd = (pSub ?? 'show').toLowerCase()
+      const pVal = pRest.join(' ').trim()
+      if (pCmd === 'set') {
+        if (pVal === '') return { text: msg(locale, '用法：/expert prompt set <新提示词>', 'Usage: /expert prompt set <new prompt>') }
+        try {
+          const text = await updateAgentPromptAction($, rt, { prompt: pVal })
+          return { text }
+        } catch (error) {
+          return { text: msg(locale, `更新失败：${errorMessage(error)}`, `Update failed: ${errorMessage(error)}`) }
+        }
+      }
+      if (pCmd === 'desc' || pCmd === 'description') {
+        if (pVal === '') return { text: msg(locale, '用法：/expert prompt desc <新简介>', 'Usage: /expert prompt desc <new description>') }
+        try {
+          const text = await updateAgentPromptAction($, rt, { description: pVal })
+          return { text }
+        } catch (error) {
+          return { text: msg(locale, `更新失败：${errorMessage(error)}`, `Update failed: ${errorMessage(error)}`) }
+        }
+      }
+      const detail = await getAgentDetail($, rt.api, selection, true)
+      return {
+        text: [
+          `${selection.teamName} / ${detail.name} (${selection.agentId})`,
+          `description: ${detail.description || '(空)'}`,
+          `prompt:\n${detail.prompt || '(空)'}`,
+        ].join('\n'),
+      }
+    }
+
+    if (cmd === 'import-local' || cmd === 'import') {
+      const modeRaw = (arg.split(/\s+/)[0] ?? 'list').toLowerCase()
+      if (modeRaw === 'list' || modeRaw === 'scan' || modeRaw === '') {
+        const [skills, sessions] = await Promise.all([
+          scanLocalSkills($, rt.workspaceKey),
+          scanRecentLocalSessions($, 5),
+        ])
+        rt.localSkillsCache = skills
+        const lines: string[] = [
+          msg(
+            locale,
+            `扫描到 ${skills.length} 个本地 Skill、${sessions.length} 个近期本地会话：`,
+            `Found ${skills.length} local skills and ${sessions.length} recent local sessions:`,
+          ),
+        ]
+        for (const s of skills.slice(0, 15)) {
+          lines.push(`- [skill/${s.scope}] ${s.name}${s.description ? ` — ${s.description.slice(0, 60)}` : ''}${s.resourceCount ? ` (+${s.resourceCount} files)` : ''}`)
+        }
+        for (const sess of sessions.slice(0, 5)) {
+          lines.push(`- [session] ${sess.sessionId} (${sess.messages.length} msgs)`)
+        }
+        lines.push(msg(locale, '执行 `/expert import-local skills`、`/expert import-local sessions` 或 `/expert import-local all` 导入到当前专家。', 'Run `/expert import-local skills|sessions|all` to import into the active expert.'))
+        return { text: lines.join('\n') }
+      }
+      const mode: 'skills' | 'sessions' | 'all' = modeRaw === 'skills' || modeRaw === 'sessions' ? modeRaw : 'all'
+      try {
+        const summary = await importLocalAssetsAction($, rt, mode)
+        return { text: summary }
+      } catch (error) {
+        return { text: msg(locale, `导入失败：${errorMessage(error)}`, `Import failed: ${errorMessage(error)}`) }
+      }
+    }
+
+    if (cmd === 'help' || cmd === '?') {
+      return {
+        text: msg(
+          locale,
+          [
+            'Agent Memory /expert 命令列表：',
+            '- /expert                 打开 Agent Memory 侧栏面板',
+            '- /expert list            列出可见团队与本人专家',
+            '- /expert use <名/ID>     切换当前专家',
+            '- /expert clear           取消当前会话专家关联（普通对话）',
+            '- /expert sync            刷新专家配置/L3/L2/技能/知识/借入记忆并重注',
+            '- /expert create-skill [说明]  将当前会话归档并异步提炼为云端 Skill',
+            '- /expert lock / unlock   保存或解除服务端账户级默认配置',
+            '- /expert task [list | use <名> | create <标题> [| 描述] | update <描述> | clear]',
+            '- /expert prompt [show | set <提示词> | desc <简介>]  查看或修改专家设定',
+            '- /expert import-local [list | skills | sessions | all]  导入本机 Skill/会话',
+            '- /expert reflect [on|off] 开关资产效果反思模式',
+            '- /expert ignore / unignore 忽略或恢复当前模型',
+            '- /expert status          查看服务连通性、专家、任务与默认配置状态',
+          ].join('\n'),
+          [
+            'Agent Memory /expert commands:',
+            '- /expert                 Open side pane',
+            '- /expert list | use <name/id> | clear | status',
+            '- /expert sync            Refresh profile/L3/L2/skills/knowledge/borrowed memory',
+            '- /expert create-skill [hint]  Extract a cloud skill from this session',
+            '- /expert lock / unlock   Save or clear account-level server default',
+            '- /expert task [list | use <name> | create <title> [| desc] | update <desc> | clear]',
+            '- /expert prompt [show | set <prompt> | desc <desc>]',
+            '- /expert import-local [list | skills | sessions | all]',
+            '- /expert reflect [on|off]',
+          ].join('\n'),
+        ),
+      }
+    }
+
     if (cmd === 'list' || cmd === 'ls') {
       await syncCatalog($, rt, true)
       if (rt.teams.length === 0) {
@@ -1740,8 +2663,8 @@ export const register: Register = (on, options) => {
     return {
       text: msg(
         locale,
-        '用法：/expert [list | use <名称/ID> | clear | status]',
-        'Usage: /expert [list | use <name/id> | clear | status]',
+        '用法：/expert [list | use <名称/ID> | clear | sync | create-skill | lock | unlock | task | prompt | import-local | reflect | status | help]',
+        'Usage: /expert [list | use <name/id> | clear | sync | create-skill | lock | unlock | task | prompt | import-local | reflect | status | help]',
       ),
     }
   })
@@ -1840,12 +2763,13 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane' }, async ($, e, next) => {
     if (e.requestId !== PANE_ID) return next(e)
-    const [ui, catalog, health, activity, memory, toggles] = await Promise.all([
+    const [ui, catalog, health, activity, memory, assets, toggles] = await Promise.all([
       read($, uiAtom),
       read($, catalogAtom),
       read($, healthAtom),
       read($, activityAtom),
       read($, memoryAtom),
+      read($, assetsAtom),
       read($, togglesAtom),
     ])
 
@@ -1858,6 +2782,7 @@ export const register: Register = (on, options) => {
       health,
       activity,
       memory,
+      assets,
       toggles,
       actions: {
         setTab: async tab => {
@@ -1865,12 +2790,77 @@ export const register: Register = (on, options) => {
           if (tab === 'memory') {
             const mem = await read($, memoryAtom)
             void loadMemoryLayer($, rt, mem.layer, mem.query, 0)
+          } else if (tab === 'assets') {
+            void loadAssetsTabAction($, rt, false)
           } else if (tab === 'diagnostics') {
             void runHealthCheck($, rt)
           }
         },
         setSearch: async query => {
           await update($, uiAtom, prev => ({ ...prev, search: query }))
+        },
+        setTaskDraft: async value => {
+          await update($, uiAtom, prev => ({ ...prev, taskDraft: value }))
+        },
+        selectTask: task => selectTaskAction($, rt, task),
+        createTask: async title => {
+          try {
+            const [rawTitle, ...descParts] = title.split('|')
+            await createTaskAction($, rt, rawTitle ?? '', descParts.join('|'))
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
+        },
+        toggleEditPrompt: async () => {
+          const prev = await read($, uiAtom)
+          if (prev.editingPrompt) {
+            await update($, uiAtom, state => ({ ...state, editingPrompt: false }))
+            return
+          }
+          let currentPrompt = ''
+          if (rt.selection) {
+            const detail = await getAgentDetail($, rt.api, rt.selection, false).catch(() => null)
+            currentPrompt = detail?.prompt ?? ''
+          }
+          await update($, uiAtom, state => ({ ...state, editingPrompt: true, promptDraft: currentPrompt }))
+        },
+        setPromptDraft: async value => {
+          await update($, uiAtom, prev => ({ ...prev, promptDraft: value }))
+        },
+        savePromptDraft: async value => {
+          try {
+            await updateAgentPromptAction($, rt, { prompt: value })
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
+        },
+        syncNow: async () => {
+          try {
+            await syncSessionAssetsAction($, rt)
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
+        },
+        createSkillNow: async () => {
+          try {
+            await createSkillFromSessionAction($, rt)
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
+        },
+        lockDefault: async () => {
+          try {
+            await lockServerDefaultAction($, rt)
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
+        },
+        unlockDefault: async () => {
+          try {
+            await unlockServerDefaultAction($, rt)
+          } catch (error) {
+            await update($, uiAtom, prev => ({ ...prev, error: errorMessage(error) }))
+          }
         },
         selectTeam: teamId => selectTeamAction($, rt, teamId),
         selectAgent: (teamId, agentId) => selectAgentAction($, rt, teamId, agentId),
@@ -1882,7 +2872,45 @@ export const register: Register = (on, options) => {
         setMemoryQuery: async query => {
           await update($, memoryAtom, prev => ({ ...prev, query }))
         },
+        setMemoryTimeRange: async timeRange => {
+          const mem = await read($, memoryAtom)
+          await loadMemoryLayer($, rt, mem.layer, mem.query, 0, { timeRange })
+        },
+        setMemorySource: async (blockId, sourceName) => {
+          const mem = await read($, memoryAtom)
+          await loadMemoryLayer($, rt, mem.layer, mem.query, 0, { sourceBlockId: blockId, sourceName })
+        },
         toggleMemoryExpand: itemKey => toggleMemoryExpandAction($, rt, itemKey),
+        deleteMemoryItem: (layer, itemId) => deleteMemoryRowAction($, rt, layer, itemId),
+        startEditMemory: async (itemId, initialBody) => {
+          await update($, memoryAtom, prev => ({ ...prev, editingItemId: itemId, editDraft: initialBody, confirmDeleteId: '' }))
+        },
+        setMemoryEditDraft: async value => {
+          await update($, memoryAtom, prev => ({ ...prev, editDraft: value }))
+        },
+        saveEditMemory: (layer, itemId, content) => saveMemoryEditAction($, rt, layer, itemId, content),
+        cancelEditMemory: async () => {
+          await update($, memoryAtom, prev => ({ ...prev, editingItemId: '', editDraft: '' }))
+        },
+        refreshAssets: () => loadAssetsTabAction($, rt, true),
+        toggleKnowledgeBind: (knowledgeId, bound) => toggleKnowledgeBindAction($, rt, knowledgeId, bound),
+        syncCodeGraph: codeGraphId => syncCodeGraphAction($, rt, codeGraphId),
+        toggleBorrowMemory: (blockId, borrowed) => toggleBorrowMemoryAction($, rt, blockId, borrowed),
+        scanLocalSkills: async () => { await scanLocalSkillsAction($, rt) },
+        importLocalSkills: async () => {
+          try {
+            await importLocalAssetsAction($, rt, 'skills')
+          } catch {
+            // error recorded in assetsAtom
+          }
+        },
+        importLocalSessions: async () => {
+          try {
+            await importLocalAssetsAction($, rt, 'sessions')
+          } catch {
+            // error recorded in assetsAtom
+          }
+        },
         toggleFlag: key => toggleFlagAction($, rt, key),
         toggleIgnoreCurrentModel: () => toggleIgnoreCurrentModelAction($, rt, 'toggle').then(() => undefined),
         closePane: () => $.ui.close({ id: PANE_ID }),

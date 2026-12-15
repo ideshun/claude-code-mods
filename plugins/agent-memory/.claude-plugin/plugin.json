@@ -1,7 +1,7 @@
 {
   "name": "agent-memory",
-  "version": "0.4.4",
-  "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team & expert selector above the prompt, full expert system-prompt/L3/L2 injection, per-turn L1 recall, asset tools, memory browser, and write-back.",
+  "version": "0.5.0",
+  "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team/expert/task selector, full persona/L3/L2/borrowed-memory/knowledge/skill injection, full asset tools, memory & asset governance pane, local import, and write-back.",
   "license": "MIT",
   "author": {
     "name": "ideshun"
@@ -96,10 +96,22 @@
       "description": "Include the expert's bound skill catalogue alongside recalled memories each turn.",
       "default": true
     },
+    "knowledgeIndex": {
+      "type": "boolean",
+      "title": "Pre-inject Wiki & Code-Graph catalogue",
+      "description": "Include a compact summary of the expert's bound Wiki & Code-Graph resources in system context so the model knows what to query.",
+      "default": true
+    },
+    "includeBorrowedMemories": {
+      "type": "boolean",
+      "title": "Include borrowed shared memories",
+      "description": "Merge up to 2 borrowed team shared chat_memory assets (read-only) when recalling L3/L2/L1 memories.",
+      "default": true
+    },
     "enableTools": {
       "type": "boolean",
       "title": "Register asset tools",
-      "description": "Register am_knowledge_resources, am_knowledge_call, am_memory_search, am_memory_update, am_skill_search, and am_skill_read.",
+      "description": "Register Agent Memory tools for knowledge, memory search/update/delete, skill search/read/files/extract, and optional write tools.",
       "default": true
     },
     "respectBindings": {
@@ -130,6 +142,24 @@
       "type": "boolean",
       "title": "Enable skill learning",
       "description": "Send completed turns (user, tool calls/results, assistant) to kernel /v3/skill/conversation/add for skill extraction.",
+      "default": false
+    },
+    "allowSkillWrite": {
+      "type": "boolean",
+      "title": "Allow model to create/patch cloud skills",
+      "description": "Enable am_skill_create, am_skill_patch, and am_skill_files_write so the model can save or fix cloud skills during chat.",
+      "default": false
+    },
+    "allowWikiWrite": {
+      "type": "boolean",
+      "title": "Allow model to write team Wiki docs",
+      "description": "Enable am_wiki_write so the model can save and ingest Markdown documents into bound team Wikis.",
+      "default": false
+    },
+    "assetReflection": {
+      "type": "boolean",
+      "title": "Asset reflection mode (evaluation)",
+      "description": "Append <asset_reflection> guidance asking the model to briefly report which cloud memory/skill/wiki assets helped at the end of its reply.",
       "default": false
     },
     "showSelectorBar": {

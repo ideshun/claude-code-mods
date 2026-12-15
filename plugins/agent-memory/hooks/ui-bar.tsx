@@ -5,6 +5,7 @@ import type {
   AgentMemoryBarPicker,
   AgentMemoryCatalogState,
   AgentMemoryHealth,
+  AgentMemoryPaneTab,
   AgentMemoryRuntimeToggles,
   AgentMemorySelection,
   AgentMemoryTeam,
@@ -29,7 +30,7 @@ export type BarActions = {
   useServerDefaultNow: () => Promise<void>
   clearSelection: () => Promise<void>
   refresh: () => Promise<void>
-  openPane: (tab: 'experts' | 'memory' | 'diagnostics') => Promise<void>
+  openPane: (tab: AgentMemoryPaneTab) => Promise<void>
 }
 
 export type BarRenderContext = {
@@ -287,6 +288,16 @@ export function renderAbovePromptBar({
               onPress={() => actions.openPane('memory')}
             >
               <Text size="caption">{msg(locale, '记忆', 'Memory')}</Text>
+            </Button>
+          )}
+          {!compact && (
+            <Button
+              key="am:open-assets"
+              plain
+              dimColor
+              onPress={() => actions.openPane('assets')}
+            >
+              <Text size="caption">{msg(locale, '资产', 'Assets')}</Text>
             </Button>
           )}
           {!compact && (

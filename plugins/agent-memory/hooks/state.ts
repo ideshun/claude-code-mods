@@ -1,6 +1,7 @@
 import type { CoreEngineInterface } from 'claude-code'
 import type {
   AgentMemoryActivity,
+  AgentMemoryAssetsState,
   AgentMemoryBrowseState,
   AgentMemoryCatalogState,
   AgentMemoryHealth,
@@ -22,6 +23,9 @@ export const initialUiState: AgentMemoryUiState = {
   activeTeamId: '',
   tab: 'experts',
   search: '',
+  taskDraft: '',
+  promptDraft: '',
+  editingPrompt: false,
   barPicker: 'none',
   barSearch: '',
   barScrollOffset: 0,
@@ -41,9 +45,12 @@ export const initialUiState: AgentMemoryUiState = {
 export const initialCatalogState: AgentMemoryCatalogState = {
   teams: [],
   agentsByTeam: {},
+  tasksByTeam: {},
   selection: null,
+  activeTask: null,
   serverDefault: null,
   bindings: null,
+  borrowedMemories: [],
   identity: null,
 }
 
@@ -57,12 +64,30 @@ export const initialActivityState: AgentMemoryActivity = {}
 export const initialMemoryState: AgentMemoryBrowseState = {
   layer: 'L0',
   query: '',
+  timeRange: 'all',
+  sourceBlockId: '',
+  sourceName: '',
   items: [],
   counts: null,
   total: null,
   offset: 0,
   expandedIds: [],
+  confirmDeleteId: '',
+  editingItemId: '',
+  editDraft: '',
+  generationLogs: [],
   loading: false,
+  error: '',
+}
+
+export const initialAssetsState: AgentMemoryAssetsState = {
+  knowledge: [],
+  skills: [],
+  sharedMemories: [],
+  localSkills: [],
+  loading: false,
+  busyKey: '',
+  notice: '',
   error: '',
 }
 
@@ -115,8 +140,13 @@ async function readToggles($: StoreHost): Promise<AgentMemoryRuntimeToggles> {
   if (typeof record.pickOnFirstTurn === 'boolean') out.pickOnFirstTurn = record.pickOnFirstTurn
   if (typeof record.requireMatchingBaseUrl === 'boolean') out.requireMatchingBaseUrl = record.requireMatchingBaseUrl
   if (typeof record.injectMemory === 'boolean') out.injectMemory = record.injectMemory
+  if (typeof record.knowledgeIndex === 'boolean') out.knowledgeIndex = record.knowledgeIndex
+  if (typeof record.includeBorrowedMemories === 'boolean') out.includeBorrowedMemories = record.includeBorrowedMemories
   if (typeof record.writeMemory === 'boolean') out.writeMemory = record.writeMemory
   if (typeof record.skillLearning === 'boolean') out.skillLearning = record.skillLearning
+  if (typeof record.allowSkillWrite === 'boolean') out.allowSkillWrite = record.allowSkillWrite
+  if (typeof record.allowWikiWrite === 'boolean') out.allowWikiWrite = record.allowWikiWrite
+  if (typeof record.assetReflection === 'boolean') out.assetReflection = record.assetReflection
   if (typeof record.showSelectorBar === 'boolean') out.showSelectorBar = record.showSelectorBar
   return out
 }

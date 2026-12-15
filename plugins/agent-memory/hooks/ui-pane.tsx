@@ -1,13 +1,17 @@
 import type { ElementTable, RenderInputOf, RenderSurface } from 'claude-code'
 import type {
   AgentMemoryActivity,
+  AgentMemoryAssetsState,
   AgentMemoryBrowseState,
   AgentMemoryCatalogState,
   AgentMemoryHealth,
   AgentMemoryHit,
   AgentMemoryLayer,
   AgentMemoryLayerCounts,
+  AgentMemoryPaneTab,
   AgentMemoryRuntimeToggles,
+  AgentMemoryTask,
+  AgentMemoryTimeRange,
   AgentMemoryUiState,
 } from '../types'
 import { ALL_LAYERS, effectiveFlags, isConfigured, kernelBaseOf, keyHintOf } from './config'
@@ -17,10 +21,26 @@ import { matchRank } from './ui-bar'
 
 const MEMORY_PREVIEW_CHARS = 600
 const MEMORY_EXPANDED_CHARS = 6000
+const TIME_RANGES: readonly { value: AgentMemoryTimeRange; zh: string; en: string }[] = [
+  { value: 'all', zh: '全部', en: 'All' },
+  { value: '24h', zh: '24h', en: '24h' },
+  { value: '7d', zh: '7天', en: '7d' },
+  { value: '30d', zh: '30天', en: '30d' },
+]
 
 export type PaneActions = {
-  setTab: (tab: 'experts' | 'memory' | 'diagnostics') => Promise<void>
+  setTab: (tab: AgentMemoryPaneTab) => Promise<void>
   setSearch: (query: string) => Promise<void>
+  setTaskDraft: (value: string) => Promise<void>
+  selectTask: (task: AgentMemoryTask | null) => Promise<void>
+  createTask: (title: string) => Promise<void>
+  toggleEditPrompt: () => Promise<void>
+  setPromptDraft: (value: string) => Promise<void>
+  savePromptDraft: (value: string) => Promise<void>
+  syncNow: () => Promise<void>
+  createSkillNow: () => Promise<void>
+  lockDefault: () => Promise<void>
+  unlockDefault: () => Promise<void>
   selectTeam: (teamId: string) => Promise<void>
   selectAgent: (teamId: string, agentId: string) => Promise<void>
   useServerDefaultNow: () => Promise<void>
@@ -29,7 +49,21 @@ export type PaneActions = {
   checkHealth: () => Promise<void>
   loadMemory: (layer: AgentMemoryLayer, query: string, offset?: number) => Promise<void>
   setMemoryQuery: (query: string) => Promise<void>
+  setMemoryTimeRange: (range: AgentMemoryTimeRange) => Promise<void>
+  setMemorySource: (blockId: string, sourceName: string) => Promise<void>
   toggleMemoryExpand: (itemKey: string) => Promise<void>
+  deleteMemoryItem: (layer: 'L0' | 'L1', itemId: string) => Promise<void>
+  startEditMemory: (itemId: string, initialBody: string) => Promise<void>
+  setMemoryEditDraft: (value: string) => Promise<void>
+  saveEditMemory: (layer: 'L1' | 'L2' | 'L3', itemId: string, content: string) => Promise<void>
+  cancelEditMemory: () => Promise<void>
+  refreshAssets: () => Promise<void>
+  toggleKnowledgeBind: (knowledgeId: string, bound: boolean) => Promise<void>
+  syncCodeGraph: (codeGraphId: string) => Promise<void>
+  toggleBorrowMemory: (blockId: string, borrowed: boolean) => Promise<void>
+  scanLocalSkills: () => Promise<void>
+  importLocalSkills: () => Promise<void>
+  importLocalSessions: () => Promise<void>
   toggleFlag: (key: keyof AgentMemoryRuntimeToggles) => Promise<void>
   toggleIgnoreCurrentModel: () => Promise<void>
   closePane: () => Promise<void>
@@ -44,6 +78,7 @@ export type PaneRenderContext = {
   health: AgentMemoryHealth
   activity: AgentMemoryActivity
   memory: AgentMemoryBrowseState
+  assets: AgentMemoryAssetsState
   toggles: AgentMemoryRuntimeToggles
   actions: PaneActions
 }
@@ -83,8 +118,8 @@ function formatActivityLine(activity: AgentMemoryActivity, locale: 'zh' | 'en') 
     parts.push(
       msg(
         locale,
-        `人设注入(${p.via}): 提示词 ${p.promptChars}字 · L3 ${p.l3Chars}字 · L2 ${p.l2Count}篇 · 技能 ${p.skillsCount}个`,
-        `Profile(${p.via}): prompt ${p.promptChars}c · L3 ${p.l3Chars}c · L2 ${p.l2Count} · skills ${p.skillsCount}`,
+        `人设(${p.via}): 提示词 ${p.promptChars}字 · L3 ${p.l3Chars}字 · L2 ${p.l2Count}篇 · 技能 ${p.skillsCount}${p.knowledgeCount ? ` · 知识 ${p.knowledgeCount}` : ''}${p.borrowedCount ? ` · 借入 ${p.borrowedCount}` : ''}${p.taskTitle ? ` · 任务:${truncate(p.taskTitle, 14)}` : ''}`,
+        `Profile(${p.via}): prompt ${p.promptChars}c · L3 ${p.l3Chars}c · L2 ${p.l2Count} · skills ${p.skillsCount}${p.knowledgeCount ? ` · knowledge ${p.knowledgeCount}` : ''}${p.borrowedCount ? ` · borrowed ${p.borrowedCount}` : ''}`,
       ),
     )
   }
@@ -129,6 +164,9 @@ function formatActivityLine(activity: AgentMemoryActivity, locale: 'zh' | 'en') 
   if (activity.update) {
     parts.push(msg(locale, `改写 ${activity.update.layer} 记忆`, `Updated ${activity.update.layer}`))
   }
+  if (activity.action) {
+    parts.push(`${activity.action.label}${activity.action.detail ? `: ${truncate(activity.action.detail, 40)}` : ''}`)
+  }
   return parts.join(' · ')
 }
 
@@ -152,6 +190,7 @@ export function renderAgentMemoryPane({
   health,
   activity,
   memory,
+  assets,
   toggles,
   actions,
 }: PaneRenderContext) {
@@ -173,7 +212,10 @@ export function renderAgentMemoryPane({
           <Text color={catalog.selection ? 'success' : 'inactive'}>●</Text>
           {catalog.selection ? (
             <Text color="success" size="caption">
-              {truncate(`${catalog.selection.teamName} / ${catalog.selection.agentName}`, Math.max(24, maxWidth - 16))}
+              {truncate(
+                `${catalog.selection.teamName} / ${catalog.selection.agentName}${catalog.activeTask ? ` · ${catalog.activeTask.title}` : ''}`,
+                Math.max(24, maxWidth - 16),
+              )}
             </Text>
           ) : (
             <Text dimColor size="caption">{msg(locale, '未选专家', 'No expert')}</Text>
@@ -181,7 +223,7 @@ export function renderAgentMemoryPane({
         </Box>
       </Box>
       <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
-        <Box flexDirection="row" gap={1}>
+        <Box flexDirection="row" gap={1} flexWrap="wrap">
           <Button
             key="am:tab:experts"
             variant={ui.tab === 'experts' ? 'primary' : 'secondary'}
@@ -193,6 +235,12 @@ export function renderAgentMemoryPane({
             variant={ui.tab === 'memory' ? 'primary' : 'secondary'}
             label={msg(locale, '记忆', 'Memory')}
             onPress={() => actions.setTab('memory')}
+          />
+          <Button
+            key="am:tab:assets"
+            variant={ui.tab === 'assets' ? 'primary' : 'secondary'}
+            label={msg(locale, '资产', 'Assets')}
+            onPress={() => actions.setTab('assets')}
           />
           <Button
             key="am:tab:diagnostics"
@@ -207,7 +255,7 @@ export function renderAgentMemoryPane({
             plain
             dimColor
             label={ui.loading ? msg(locale, '同步中…', 'Syncing…') : msg(locale, '刷新', 'Refresh')}
-            onPress={() => actions.refresh()}
+            onPress={() => (ui.tab === 'assets' ? actions.refreshAssets() : actions.refresh())}
           />
         )}
       </Box>
@@ -254,6 +302,8 @@ export function renderAgentMemoryPane({
         ? matchedTeams
         : [...catalog.teams.filter(team => team.teamId === activeTeamId), ...matchedTeams])
       : catalog.teams
+
+    const teamTasks = activeTeamId ? (catalog.tasksByTeam[activeTeamId] ?? []) : []
 
     const isUsingServerDefault = Boolean(
       serverDefault &&
@@ -313,24 +363,62 @@ export function renderAgentMemoryPane({
           </Box>
         ) : (
           <Box flexDirection="column" gap={1}>
-            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column">
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
               <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
                 <Text size="caption" bold>
                   {catalog.selection
-                    ? msg(
-                      locale,
-                      `当前生效：${catalog.selection.agentName}`,
-                      `Active: ${catalog.selection.agentName}`,
-                    )
+                    ? msg(locale, `当前生效：${catalog.selection.agentName}`, `Active: ${catalog.selection.agentName}`)
                     : msg(locale, '当前未选择专家', 'No active expert')}
                 </Text>
-                <Box flexDirection="row" gap={1}>
+                <Box flexDirection="row" gap={1} flexWrap="wrap">
+                  {catalog.selection && (
+                    <Button
+                      key="am:pane:sync"
+                      plain
+                      label={msg(locale, '同步资产', 'Sync')}
+                      onPress={() => actions.syncNow()}
+                    />
+                  )}
+                  {catalog.selection && (
+                    <Button
+                      key="am:pane:create-skill"
+                      plain
+                      label={msg(locale, '提炼技能', 'Extract skill')}
+                      onPress={() => actions.createSkillNow()}
+                    />
+                  )}
+                  {catalog.selection && (
+                    <Button
+                      key="am:pane:lock-default"
+                      plain
+                      label={msg(locale, '设为默认', 'Lock default')}
+                      onPress={() => actions.lockDefault()}
+                    />
+                  )}
+                  {serverDefault && (
+                    <Button
+                      key="am:pane:unlock-default"
+                      plain
+                      dimColor
+                      label={msg(locale, '解除默认', 'Unlock')}
+                      onPress={() => actions.unlockDefault()}
+                    />
+                  )}
                   {serverDefault && !isUsingServerDefault && (
                     <Button
                       key="am:use-server-default"
                       plain
                       label={msg(locale, '切回默认', 'Use default')}
                       onPress={() => actions.useServerDefaultNow()}
+                    />
+                  )}
+                  {catalog.selection && Input && (
+                    <Button
+                      key="am:pane:edit-prompt"
+                      plain
+                      dimColor
+                      label={ui.editingPrompt ? msg(locale, '取消改Prompt', 'Cancel edit') : msg(locale, '改Prompt', 'Edit prompt')}
+                      onPress={() => actions.toggleEditPrompt()}
                     />
                   )}
                   {catalog.selection && (
@@ -344,12 +432,25 @@ export function renderAgentMemoryPane({
                   )}
                 </Box>
               </Box>
+              {ui.editingPrompt && Input && catalog.selection && (
+                <Box flexDirection="row" gap={1} alignItems="center">
+                  <Input
+                    key="am:edit-prompt-input"
+                    label="Prompt"
+                    placeholder={msg(locale, '输入新的专家系统提示词，回车保存…', 'Enter new expert system prompt…')}
+                    value={ui.promptDraft}
+                    submitLabel={msg(locale, '保存', 'Save')}
+                    onInput={value => void actions.setPromptDraft(value)}
+                    onSubmit={value => void actions.savePromptDraft(value)}
+                  />
+                </Box>
+              )}
               {catalog.bindings && (
                 <Text dimColor size="caption">
                   {msg(
                     locale,
-                    `绑定资产：Wiki ${catalog.bindings.wikis.length} · CodeGraph ${catalog.bindings.graphs.length} · Skill ${catalog.bindings.skills.length}`,
-                    `Bound: Wiki ${catalog.bindings.wikis.length} · Graph ${catalog.bindings.graphs.length} · Skill ${catalog.bindings.skills.length}`,
+                    `绑定资产：Wiki ${catalog.bindings.wikis.length} · CodeGraph ${catalog.bindings.graphs.length} · Skill ${catalog.bindings.skills.length} · 借入记忆 ${catalog.borrowedMemories.length}`,
+                    `Bound: Wiki ${catalog.bindings.wikis.length} · Graph ${catalog.bindings.graphs.length} · Skill ${catalog.bindings.skills.length} · Borrowed ${catalog.borrowedMemories.length}`,
                   )}
                 </Text>
               )}
@@ -472,6 +573,54 @@ export function renderAgentMemoryPane({
                 </Text>
               )}
             </Box>
+
+            {/* Team Task binding & quick create */}
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                <Text bold size="caption">
+                  {msg(
+                    locale,
+                    `任务上下文 Task (${teamTasks.length})${catalog.activeTask ? ` · 已绑定：${truncate(catalog.activeTask.title, 20)}` : ''}`,
+                    `Task Context (${teamTasks.length})${catalog.activeTask ? ` · Active: ${truncate(catalog.activeTask.title, 20)}` : ''}`,
+                  )}
+                </Text>
+                {catalog.activeTask && (
+                  <Button
+                    key="am:task:clear"
+                    plain
+                    dimColor
+                    label={msg(locale, '取消绑定', 'Unbind')}
+                    onPress={() => actions.selectTask(null)}
+                  />
+                )}
+              </Box>
+              {teamTasks.length > 0 && (
+                <Box flexDirection="row" gap={1} flexWrap="wrap">
+                  {teamTasks.slice(0, 12).map(task => {
+                    const isActive = catalog.activeTask?.taskId === task.taskId
+                    return (
+                      <Button
+                        key={`am:task:${task.taskId}`}
+                        variant={isActive ? 'primary' : 'secondary'}
+                        label={truncate(task.title, 26)}
+                        onPress={() => actions.selectTask(isActive ? null : task)}
+                      />
+                    )
+                  })}
+                </Box>
+              )}
+              {Input && (
+                <Input
+                  key="am:task-create"
+                  label={msg(locale, '新建Task', 'New task')}
+                  placeholder={msg(locale, '输入「标题 | 描述」回车创建并绑定…', 'Type "Title | Description" and press Enter…')}
+                  value={ui.taskDraft}
+                  submitLabel={msg(locale, '创建', 'Create')}
+                  onInput={value => void actions.setTaskDraft(value)}
+                  onSubmit={value => void actions.createTask(value)}
+                />
+              )}
+            </Box>
           </Box>
         )}
       </Box>
@@ -484,6 +633,7 @@ export function renderAgentMemoryPane({
       counts && ((counts.L0_messages ?? 0) + (counts.L1 ?? 0) + (counts.L2 ?? 0) + (counts.L3 ?? 0) > 0),
     )
     const expandedSet = new Set(memory.expandedIds)
+    const isSelfSource = memory.sourceBlockId === ''
 
     return (
       <Box flexDirection="column" gap={1}>
@@ -497,10 +647,31 @@ export function renderAgentMemoryPane({
           </Box>
         ) : (
           <Box flexDirection="column" gap={1}>
+            {/* Self vs Borrowed memory source switcher */}
+            {catalog.borrowedMemories.length > 0 && (
+              <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+                <Text dimColor size="caption">{msg(locale, '记忆源：', 'Source:')}</Text>
+                <Button
+                  key="am:memsrc:self"
+                  variant={isSelfSource ? 'primary' : 'secondary'}
+                  label={msg(locale, '自有记忆', 'Own memory')}
+                  onPress={() => actions.setMemorySource('', '')}
+                />
+                {catalog.borrowedMemories.map(src => (
+                  <Button
+                    key={`am:memsrc:${src.blockId}`}
+                    variant={memory.sourceBlockId === src.blockId ? 'primary' : 'secondary'}
+                    label={msg(locale, `借入: ${truncate(src.agentName, 18)}`, `Borrowed: ${truncate(src.agentName, 18)}`)}
+                    onPress={() => actions.setMemorySource(src.blockId, src.agentName)}
+                  />
+                ))}
+              </Box>
+            )}
+
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
-              <Box flexDirection="row" gap={1}>
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
                 {ALL_LAYERS.map(layer => {
-                  const cnt = layerCountValue(counts, layer)
+                  const cnt = isSelfSource ? layerCountValue(counts, layer) : null
                   const label = hasAnyHubCount && cnt !== null ? `${layer} (${cnt})` : layer
                   return (
                     <Button
@@ -519,6 +690,29 @@ export function renderAgentMemoryPane({
                 label={memory.loading ? msg(locale, '加载中…', 'Loading…') : msg(locale, '刷新', 'Reload')}
                 onPress={() => actions.loadMemory(memory.layer, memory.query, 0)}
               />
+            </Box>
+
+            {/* Time range filter pills */}
+            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+              <Text dimColor size="caption">{msg(locale, '时间：', 'Range:')}</Text>
+              {TIME_RANGES.map(range => (
+                memory.timeRange === range.value ? (
+                  <Button
+                    key={`am:time:${range.value}`}
+                    variant="primary"
+                    label={msg(locale, range.zh, range.en)}
+                    onPress={() => actions.setMemoryTimeRange(range.value)}
+                  />
+                ) : (
+                  <Button
+                    key={`am:time:${range.value}`}
+                    plain
+                    variant="secondary"
+                    label={msg(locale, range.zh, range.en)}
+                    onPress={() => actions.setMemoryTimeRange(range.value)}
+                  />
+                )
+              ))}
             </Box>
 
             {Input && (
@@ -555,8 +749,8 @@ export function renderAgentMemoryPane({
                 ? msg(locale, `正在加载 ${memory.layer} 记忆…`, `Loading ${memory.layer} memories…`)
                 : msg(
                   locale,
-                  `${memory.layer}：当前展示 ${memory.items.length} 条${memory.total !== null && memory.total > memory.items.length ? ` / 共 ${memory.total} 条` : ''}${hasAnyHubCount ? ` · Hub 统计 L0 ${counts?.L0_messages ?? 0} · L1 ${counts?.L1 ?? 0} · L2 ${counts?.L2 ?? 0} · L3 ${counts?.L3 ?? 0}` : ''}`,
-                  `${memory.layer}: showing ${memory.items.length}${memory.total !== null && memory.total > memory.items.length ? ` of ${memory.total}` : ''}${hasAnyHubCount ? ` · Hub L0 ${counts?.L0_messages ?? 0} · L1 ${counts?.L1 ?? 0} · L2 ${counts?.L2 ?? 0} · L3 ${counts?.L3 ?? 0}` : ''}`,
+                  `${memory.sourceName ? `[借入:${memory.sourceName}] ` : ''}${memory.layer}：当前展示 ${memory.items.length} 条${memory.total !== null && memory.total > memory.items.length ? ` / 共 ${memory.total} 条` : ''}${isSelfSource && hasAnyHubCount ? ` · Hub L0 ${counts?.L0_messages ?? 0} · L1 ${counts?.L1 ?? 0} · L2 ${counts?.L2 ?? 0} · L3 ${counts?.L3 ?? 0}` : ''}`,
+                  `${memory.sourceName ? `[Borrowed:${memory.sourceName}] ` : ''}${memory.layer}: showing ${memory.items.length}${memory.total !== null && memory.total > memory.items.length ? ` of ${memory.total}` : ''}`,
                 )}
             </Text>
 
@@ -584,6 +778,12 @@ export function renderAgentMemoryPane({
                   const isLazyL2 = memory.layer === 'L2' && item.body.trim() === '' && item.id.trim() !== ''
                   const canExpand = !isExpanded && (rendered.truncated || isLazyL2)
                   const canCollapse = isExpanded && (sanitizeMarkdown(item.body).length > MEMORY_PREVIEW_CHARS || memory.layer === 'L2')
+                  const canEdit = isSelfSource && Input !== undefined && (memory.layer === 'L1' || memory.layer === 'L2' || memory.layer === 'L3') && (memory.layer === 'L3' || item.id !== '')
+                  const canDelete = isSelfSource && (memory.layer === 'L0' || memory.layer === 'L1') && item.id !== ''
+                  const editTargetId = memory.layer === 'L3' ? '__L3__' : item.id
+                  const isEditing = memory.editingItemId === editTargetId
+                  const isConfirmDelete = memory.confirmDeleteId === item.id && item.id !== ''
+
                   return (
                     <Box
                       key={`am:mem-row:${index}`}
@@ -596,17 +796,46 @@ export function renderAgentMemoryPane({
                         <Text dimColor size="caption" wrap="truncate">
                           {memoryMetaLine(item, index)}
                         </Text>
-                        {(canExpand || canCollapse) && (
-                          <Button
-                            key={`am:mem-exp:${index}`}
-                            plain
-                            dimColor
-                            label={canExpand ? (isLazyL2 ? msg(locale, '读取正文', 'Load body') : msg(locale, '展开全文', 'Expand')) : msg(locale, '收起', 'Collapse')}
-                            onPress={() => actions.toggleMemoryExpand(itemKey)}
-                          />
-                        )}
+                        <Box flexDirection="row" gap={1} flexShrink={0}>
+                          {(canExpand || canCollapse) && (
+                            <Button
+                              key={`am:mem-exp:${index}`}
+                              plain
+                              dimColor
+                              label={canExpand ? (isLazyL2 ? msg(locale, '读取正文', 'Load body') : msg(locale, '展开', 'Expand')) : msg(locale, '收起', 'Collapse')}
+                              onPress={() => actions.toggleMemoryExpand(itemKey)}
+                            />
+                          )}
+                          {canEdit && (
+                            <Button
+                              key={`am:mem-edit:${index}`}
+                              plain
+                              dimColor
+                              label={isEditing ? msg(locale, '取消', 'Cancel') : msg(locale, '编辑', 'Edit')}
+                              onPress={() => (isEditing ? actions.cancelEditMemory() : actions.startEditMemory(editTargetId, item.body))}
+                            />
+                          )}
+                          {canDelete && (
+                            <Button
+                              key={`am:mem-del:${index}`}
+                              plain
+                              label={isConfirmDelete ? msg(locale, '确认删除', 'Confirm?') : msg(locale, '删除', 'Del')}
+                              onPress={() => actions.deleteMemoryItem(memory.layer as 'L0' | 'L1', item.id)}
+                            />
+                          )}
+                        </Box>
                       </Box>
-                      {rendered.content !== '' ? (
+                      {isEditing && Input ? (
+                        <Input
+                          key={`am:mem-edit-input:${index}`}
+                          label={msg(locale, '修改', 'Edit')}
+                          placeholder={msg(locale, '输入修正后的内容，回车保存…', 'Enter corrected content and press Enter…')}
+                          value={memory.editDraft}
+                          submitLabel={msg(locale, '保存', 'Save')}
+                          onInput={value => void actions.setMemoryEditDraft(value)}
+                          onSubmit={value => void actions.saveEditMemory(memory.layer as 'L1' | 'L2' | 'L3', item.id, value)}
+                        />
+                      ) : rendered.content !== '' ? (
                         <Markdown text={rendered.content} />
                       ) : (
                         <Text dimColor size="caption">
@@ -630,6 +859,173 @@ export function renderAgentMemoryPane({
                 )}
               </Box>
             )}
+
+            {/* Recent memory distillation / generation logs */}
+            {memory.generationLogs.length > 0 && (
+              <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column">
+                <Text bold size="caption">{msg(locale, '最近记忆演化日志 (L0→L1/L2/L3)', 'Recent memory generation logs')}</Text>
+                {memory.generationLogs.slice(0, 6).map((log, idx) => (
+                  <Text key={`am:genlog:${log.logId || idx}`} dimColor size="caption" wrap="truncate">
+                    {`${log.status === 'failed' || log.status === 'error' ? '✗' : '✓'} ${log.layer} · ${log.status}${log.createdAt ? ` · ${formatStamp(log.createdAt)}` : ''}${log.error ? ` · ${truncate(log.error, 40)}` : log.summary ? ` · ${truncate(log.summary, 40)}` : ''}`}
+                  </Text>
+                ))}
+              </Box>
+            )}
+          </Box>
+        )}
+      </Box>
+    )
+  }
+
+  if (ui.tab === 'assets') {
+    const wikis = assets.knowledge.filter(item => item.type !== 'code-graph')
+    const graphs = assets.knowledge.filter(item => item.type === 'code-graph')
+    return (
+      <Box flexDirection="column" gap={1}>
+        {header}
+        {notices}
+        {assets.notice !== '' && <Text color="success" size="caption" wrap="wrap">{assets.notice}</Text>}
+        {assets.error !== '' && <Text color="error" size="caption" wrap="wrap">{assets.error}</Text>}
+
+        {!catalog.selection ? (
+          <Box borderStyle="round" borderColor="promptBorder" paddingX={1}>
+            <Text dimColor>
+              {msg(locale, '请先选择专家以管理其绑定的知识库、技能与借入记忆。', 'Select an expert to manage bound knowledge, skills, and borrowed memories.')}
+            </Text>
+          </Box>
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            {/* Cloud Skills + Quick Extract */}
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                <Text bold size="caption">{msg(locale, `云端技能 Skills (${assets.skills.length})`, `Cloud Skills (${assets.skills.length})`)}</Text>
+                <Button
+                  key="am:assets:extract-skill"
+                  plain
+                  label={msg(locale, '从当前会话提炼', 'Extract from session')}
+                  onPress={() => actions.createSkillNow()}
+                />
+              </Box>
+              {assets.skills.length === 0 ? (
+                <Text dimColor size="caption">
+                  {assets.loading
+                    ? msg(locale, '正在加载技能…', 'Loading skills…')
+                    : msg(locale, '当前专家暂无云端 Skill，可从下方导入本地 Skill 或点击右上角提炼。', 'No cloud skills yet.')}
+                </Text>
+              ) : (
+                assets.skills.slice(0, 12).map(skill => (
+                  <Text key={`am:skill:${skill.skillId}`} size="caption" wrap="truncate">
+                    {`• ${skill.name}${skill.version ? ` (v${skill.version})` : ''}${skill.description ? ` — ${truncate(skill.description, 48)}` : ''}`}
+                  </Text>
+                ))
+              )}
+            </Box>
+
+            {/* Wiki & Code-Graph management */}
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
+              <Text bold size="caption">
+                {msg(locale, `团队知识库 (Wiki ${wikis.length} · CodeGraph ${graphs.length})`, `Team Knowledge (Wiki ${wikis.length} · CodeGraph ${graphs.length})`)}
+              </Text>
+              {assets.knowledge.length === 0 ? (
+                <Text dimColor size="caption">
+                  {assets.loading ? msg(locale, '正在加载知识库…', 'Loading knowledge…') : msg(locale, '暂无团队知识资产。', 'No team knowledge resources.')}
+                </Text>
+              ) : (
+                assets.knowledge.slice(0, 16).map(item => {
+                  const isGraph = item.type === 'code-graph'
+                  return (
+                    <Box key={`am:know:${item.knowledgeId}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                      <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                        <Text size="caption" wrap="truncate">
+                          {`${item.bound ? '● ' : '○ '}[${isGraph ? 'Graph' : 'Wiki'}] ${truncate(item.name, 26)}${item.branch ? ` (${item.branch})` : ''}${item.updatedAt ? ` · ${item.updatedAt.slice(0, 10)}` : ''}`}
+                        </Text>
+                      </Box>
+                      <Box flexDirection="row" gap={1} flexShrink={0}>
+                        {isGraph && (
+                          <Button
+                            key={`am:sync-cg:${item.knowledgeId}`}
+                            plain
+                            dimColor
+                            label={assets.busyKey === `sync:${item.knowledgeId}` ? '…' : msg(locale, '同步索引', 'Sync')}
+                            onPress={() => actions.syncCodeGraph(item.knowledgeId)}
+                          />
+                        )}
+                        <Button
+                          key={`am:bind-k:${item.knowledgeId}`}
+                          plain
+                          label={assets.busyKey === `k:${item.knowledgeId}` ? '…' : item.bound ? msg(locale, '解绑', 'Unbind') : msg(locale, '绑定', 'Bind')}
+                          onPress={() => actions.toggleKnowledgeBind(item.knowledgeId, item.bound)}
+                        />
+                      </Box>
+                    </Box>
+                  )
+                })
+              )}
+            </Box>
+
+            {/* Borrowed team shared memories */}
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
+              <Text bold size="caption">
+                {msg(
+                  locale,
+                  `团队共享记忆借入 (已借入 ${catalog.borrowedMemories.length}/2)`,
+                  `Borrow Team Shared Memories (${catalog.borrowedMemories.length}/2)`,
+                )}
+              </Text>
+              {assets.sharedMemories.length === 0 ? (
+                <Text dimColor size="caption">{msg(locale, '当前团队暂无可借入的共享记忆资产。', 'No team shared memories available.')}</Text>
+              ) : (
+                assets.sharedMemories.slice(0, 10).map(block => (
+                  <Box key={`am:share:${block.blockId}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+                    <Text size="caption" wrap="truncate">
+                      {`${block.borrowed ? '● ' : '○ '}${truncate(block.title, 34)}`}
+                    </Text>
+                    <Button
+                      key={`am:borrow:${block.blockId}`}
+                      plain
+                      label={assets.busyKey === `m:${block.blockId}` ? '…' : block.borrowed ? msg(locale, '解绑', 'Unbind') : msg(locale, '借入', 'Borrow')}
+                      onPress={() => actions.toggleBorrowMemory(block.blockId, block.borrowed)}
+                    />
+                  </Box>
+                ))
+              )}
+            </Box>
+
+            {/* Local Claude Code asset import */}
+            <Box borderStyle="round" borderColor="promptBorder" paddingX={1} flexDirection="column" gap="xs">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} flexWrap="wrap">
+                <Text bold size="caption">{msg(locale, '本机 Claude Code 资产导入', 'Import local Claude Code assets')}</Text>
+                <Box flexDirection="row" gap={1}>
+                  <Button
+                    key="am:local:scan"
+                    variant="secondary"
+                    label={assets.busyKey === 'scan-local' ? msg(locale, '扫描中…', 'Scanning…') : msg(locale, '扫描本机 Skill', 'Scan skills')}
+                    onPress={() => actions.scanLocalSkills()}
+                  />
+                  <Button
+                    key="am:local:import-skills"
+                    variant="primary"
+                    label={assets.busyKey === 'import-skills' ? msg(locale, '导入中…', 'Importing…') : msg(locale, '导入 Skill', 'Import skills')}
+                    onPress={() => actions.importLocalSkills()}
+                  />
+                  <Button
+                    key="am:local:import-sessions"
+                    variant="secondary"
+                    label={assets.busyKey === 'import-sessions' ? msg(locale, '导入中…', 'Importing…') : msg(locale, '导入近5会话', 'Import sessions')}
+                    onPress={() => actions.importLocalSessions()}
+                  />
+                </Box>
+              </Box>
+              {assets.localSkills.length > 0 && (
+                <Box flexDirection="column">
+                  {assets.localSkills.slice(0, 8).map(skill => (
+                    <Text key={`am:locskill:${skill.path}`} dimColor size="caption" wrap="truncate">
+                      {`• [${skill.scope}] ${skill.name}${skill.resourceCount > 0 ? ` (+${skill.resourceCount} files)` : ''}${skill.description ? ` — ${truncate(skill.description, 40)}` : ''}`}
+                    </Text>
+                  ))}
+                </Box>
+              )}
+            </Box>
           </Box>
         )}
       </Box>
@@ -657,6 +1053,15 @@ export function renderAgentMemoryPane({
         <Text dimColor size="caption">{`Hub URL: ${config.hubUrl || '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Kernel URL: ${kernelBaseOf(config) || '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Instance ID: ${config.instanceId}`}</Text>
+        {health.instances && health.instances.length > 0 && (
+          <Text dimColor size="caption" wrap="wrap">
+            {msg(
+              locale,
+              `可用实例：${health.instances.map(i => `${i.instanceId}(${i.name})`).join(', ')}`,
+              `Instances: ${health.instances.map(i => `${i.instanceId} (${i.name})`).join(', ')}`,
+            )}
+          </Text>
+        )}
         <Text dimColor size="caption">{`User Key: ${config.userKey ? keyHintOf(config.userKey) : '(未配置 / unset)'}`}</Text>
         <Text dimColor size="caption">{`Model: ${ui.currentModel || '(未知 / unknown)'}`}</Text>
         <Text dimColor size="caption">{`ANTHROPIC_BASE_URL: ${ui.currentBaseUrl || '(未设置 / unset)'}`}</Text>
@@ -758,8 +1163,13 @@ export function renderAgentMemoryPane({
           'Auto-use Agent Memory server default expert on new sessions',
         )}
         {toggleButton('injectMemory', flags.injectMemory, '每轮召回记忆并隐式注入上下文', 'Recall & inject memories each turn')}
+        {toggleButton('knowledgeIndex', flags.knowledgeIndex, '首轮静态预注已绑定的 Wiki / CodeGraph 清单', 'Pre-inject bound Wiki / CodeGraph catalogue')}
+        {toggleButton('includeBorrowedMemories', flags.includeBorrowedMemories, '联合召回借入的团队共享记忆（最多 2 个，只读）', 'Include borrowed shared memories in recall (max 2)')}
         {toggleButton('writeMemory', flags.writeMemory, '对话结束后写回 L0 记忆库', 'Write completed turns back to L0 memory')}
         {toggleButton('skillLearning', flags.skillLearning, '对话结束后归档至内核用于技能自学习', 'Send completed turns to kernel for skill learning')}
+        {toggleButton('allowSkillWrite', flags.allowSkillWrite, '允许模型创建 / 修补云端 Skill（am_skill_create/patch）', 'Allow model to create/patch cloud skills')}
+        {toggleButton('allowWikiWrite', flags.allowWikiWrite, '允许模型写入团队 Wiki 文档（am_wiki_write）', 'Allow model to write team Wiki docs')}
+        {toggleButton('assetReflection', flags.assetReflection, '资产效果反思模式（回答末尾输出【资产反思】）', 'Asset reflection mode (append reflection note)')}
         {toggleButton('showSelectorBar', flags.showSelectorBar, '在输入框上方显示团队/专家选人条', 'Show team & expert selector bar above prompt')}
       </Box>
 

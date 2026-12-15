@@ -1,5 +1,7 @@
 export type AgentMemoryLayer = 'L0' | 'L1' | 'L2' | 'L3'
 
+export type AgentMemoryTimeRange = 'all' | '24h' | '7d' | '30d'
+
 export type AgentMemoryTeam = {
   teamId: string
   name: string
@@ -12,6 +14,18 @@ export type AgentMemoryAgent = {
   prompt?: string
   status: string
   owned: boolean
+}
+
+export type AgentMemoryTask = {
+  taskId: string
+  teamId: string
+  title: string
+  description: string
+  status: string
+  sourceType?: string
+  riskLevel?: string
+  linkedAgentIds?: string[]
+  updatedAt?: string
 }
 
 export type AgentMemorySelection = {
@@ -37,6 +51,65 @@ export type AgentMemoryBindings = {
   memories: string[]
 }
 
+export type AgentMemoryBorrowedSource = {
+  blockId: string
+  teamId: string
+  agentId: string
+  agentName: string
+  ownerUserId?: string
+  scope?: string
+}
+
+export type AgentMemorySharedBlock = {
+  blockId: string
+  title: string
+  ownerUserId: string
+  scope?: string
+  borrowed: boolean
+}
+
+export type AgentMemoryInstanceOption = {
+  instanceId: string
+  name: string
+}
+
+export type AgentMemoryGenerationLog = {
+  logId: string
+  layer: string
+  status: string
+  createdAt?: string
+  summary?: string
+  error?: string
+}
+
+export type AgentMemorySkillItem = {
+  skillId: string
+  name: string
+  description: string
+  version?: string | number
+  status?: string
+}
+
+export type AgentMemoryKnowledgeItem = {
+  knowledgeId: string
+  name: string
+  type: string
+  serviceUrl: string
+  summary?: string
+  repoUrl?: string
+  branch?: string
+  updatedAt?: string
+  bound: boolean
+}
+
+export type AgentMemoryLocalSkillItem = {
+  name: string
+  description: string
+  path: string
+  scope: 'project' | 'global'
+  resourceCount: number
+}
+
 export type AgentMemoryHit = {
   id: string
   layer: AgentMemoryLayer
@@ -45,6 +118,7 @@ export type AgentMemoryHit = {
   role?: string
   createdAt?: string
   score?: number | null
+  sourceName?: string
 }
 
 export type AgentMemoryLayerCounts = {
@@ -72,6 +146,7 @@ export type AgentMemoryHealth = {
   teamCount?: number
   agentCount?: number
   ownedCount?: number
+  instances?: AgentMemoryInstanceOption[]
   services: AgentMemoryServiceHealth[]
   error?: string
 }
@@ -86,6 +161,9 @@ export type AgentMemoryActivity = {
     l3Chars: number
     l2Count: number
     skillsCount: number
+    knowledgeCount?: number
+    borrowedCount?: number
+    taskTitle?: string
     via: 'system' | 'context'
     ms: number
     error?: string
@@ -121,17 +199,41 @@ export type AgentMemoryActivity = {
     id: string
     chars: number
   }
+  action?: {
+    at: number
+    label: string
+    ok: boolean
+    detail?: string
+  }
 }
 
 export type AgentMemoryBrowseState = {
   layer: AgentMemoryLayer
   query: string
+  timeRange: AgentMemoryTimeRange
+  sourceBlockId: string
+  sourceName: string
   items: AgentMemoryHit[]
   counts: AgentMemoryLayerCounts | null
   total: number | null
   offset: number
   expandedIds: string[]
+  confirmDeleteId: string
+  editingItemId: string
+  editDraft: string
+  generationLogs: AgentMemoryGenerationLog[]
   loading: boolean
+  error: string
+}
+
+export type AgentMemoryAssetsState = {
+  knowledge: AgentMemoryKnowledgeItem[]
+  skills: AgentMemorySkillItem[]
+  sharedMemories: AgentMemorySharedBlock[]
+  localSkills: AgentMemoryLocalSkillItem[]
+  loading: boolean
+  busyKey: string
+  notice: string
   error: string
 }
 
@@ -141,17 +243,25 @@ export type AgentMemoryRuntimeToggles = {
   pickOnFirstTurn?: boolean
   requireMatchingBaseUrl?: boolean
   injectMemory?: boolean
+  knowledgeIndex?: boolean
+  includeBorrowedMemories?: boolean
   writeMemory?: boolean
   skillLearning?: boolean
+  allowSkillWrite?: boolean
+  allowWikiWrite?: boolean
+  assetReflection?: boolean
   showSelectorBar?: boolean
 }
 
 export type AgentMemoryCatalogState = {
   teams: AgentMemoryTeam[]
   agentsByTeam: Record<string, AgentMemoryAgent[]>
+  tasksByTeam: Record<string, AgentMemoryTask[]>
   selection: AgentMemorySelection | null
+  activeTask: AgentMemoryTask | null
   serverDefault: AgentMemoryServerDefault | null
   bindings: AgentMemoryBindings | null
+  borrowedMemories: AgentMemoryBorrowedSource[]
   identity: {
     userId: string
     username: string
@@ -160,10 +270,15 @@ export type AgentMemoryCatalogState = {
 
 export type AgentMemoryBarPicker = 'none' | 'confirm' | 'team' | 'agent'
 
+export type AgentMemoryPaneTab = 'experts' | 'memory' | 'assets' | 'diagnostics'
+
 export type AgentMemoryUiState = {
   activeTeamId: string
-  tab: 'experts' | 'memory' | 'diagnostics'
+  tab: AgentMemoryPaneTab
   search: string
+  taskDraft: string
+  promptDraft: string
+  editingPrompt: boolean
   barPicker: AgentMemoryBarPicker
   barSearch: string
   barScrollOffset: number
@@ -188,6 +303,7 @@ declare module 'claude-code' {
       health: Shaped<AgentMemoryHealth>
       activity: Shaped<AgentMemoryActivity>
       memory: Shaped<AgentMemoryBrowseState>
+      assets: Shaped<AgentMemoryAssetsState>
       toggles: Shaped<AgentMemoryRuntimeToggles>
     }
   }

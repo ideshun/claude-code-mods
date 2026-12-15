@@ -23,12 +23,17 @@ export type AgentMemoryConfig = {
   layers: AgentMemoryLayer[]
   topK: number
   skillIndex: boolean
+  knowledgeIndex: boolean
+  includeBorrowedMemories: boolean
   enableTools: boolean
   respectBindings: boolean
   writeMemory: boolean
   writeMinChars: number
   writeAssistant: boolean
   skillLearning: boolean
+  allowSkillWrite: boolean
+  allowWikiWrite: boolean
+  assetReflection: boolean
   showSelectorBar: boolean
   ignoreModelPatterns: string[]
   requireMatchingBaseUrl: boolean
@@ -99,12 +104,17 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     layers: parseLayers(options.layers),
     topK: clampInt(options.topK, 4, 1, 10),
     skillIndex: options.skillIndex !== false,
+    knowledgeIndex: options.knowledgeIndex !== false,
+    includeBorrowedMemories: options.includeBorrowedMemories !== false,
     enableTools: options.enableTools !== false,
     respectBindings: options.respectBindings !== false,
     writeMemory: options.writeMemory !== false,
     writeMinChars: clampInt(options.writeMinChars, 5, 0, 500),
     writeAssistant: options.writeAssistant !== false,
     skillLearning: options.skillLearning === true,
+    allowSkillWrite: options.allowSkillWrite === true,
+    allowWikiWrite: options.allowWikiWrite === true,
+    assetReflection: options.assetReflection === true,
     showSelectorBar: options.showSelectorBar !== false,
     ignoreModelPatterns: parseModelPatterns(options.ignoreModelPatterns),
     requireMatchingBaseUrl: options.requireMatchingBaseUrl === true,
@@ -145,8 +155,13 @@ export const effectiveFlags = (config: AgentMemoryConfig, toggles: AgentMemoryRu
   pickOnFirstTurn: toggles.pickOnFirstTurn ?? config.pickOnFirstTurn,
   requireMatchingBaseUrl: toggles.requireMatchingBaseUrl ?? config.requireMatchingBaseUrl,
   injectMemory: toggles.injectMemory ?? config.injectMemory,
+  knowledgeIndex: toggles.knowledgeIndex ?? config.knowledgeIndex,
+  includeBorrowedMemories: toggles.includeBorrowedMemories ?? config.includeBorrowedMemories,
   writeMemory: toggles.writeMemory ?? config.writeMemory,
   skillLearning: toggles.skillLearning ?? config.skillLearning,
+  allowSkillWrite: toggles.allowSkillWrite ?? config.allowSkillWrite,
+  allowWikiWrite: toggles.allowWikiWrite ?? config.allowWikiWrite,
+  assetReflection: toggles.assetReflection ?? config.assetReflection,
   showSelectorBar: toggles.showSelectorBar ?? config.showSelectorBar,
 })
 
