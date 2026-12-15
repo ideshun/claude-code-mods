@@ -22,14 +22,16 @@
     {
       "name": "agent-memory",
       "source": "./plugins/agent-memory",
-      "description": "Connect Tencent Agent Memory directly to Claude Code with searchable inline team & expert dropdowns above the prompt, server default sync, L3/L2 recall, asset tools, memory browser, and write-back.",
+      "description": "Direct Tencent Agent Memory integration for Claude Code with searchable team/expert/task selection, in-place first-turn confirmation, Turn-1 persona & L3/L2/L1/borrowed-memory/knowledge/skill recall, 13 asset tools, 4-tab governance pane, local import, and write-back.",
       "category": "memory",
       "keywords": [
         "agent-memory",
         "memory",
         "expert-selector",
         "knowledge",
+        "code-graph",
         "skills",
+        "tasks",
         "desktop",
         "terminal"
       ]

@@ -959,7 +959,7 @@ test('direct-mode requireMatchingBaseUrl checks ANTHROPIC_BASE_URL domain agains
 })
 
 test('blacklist mode (default-show): ignores models matching ignoreModelPatterns and refreshes on PostModelSwitch', {
-  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125', ignoreModelPatterns: 'deepseek/, auto/' },
+  options: { ...BASE_OPTIONS, hubUrl: 'http://198.51.100.10:8125', ignoreModelPatterns: 'deepseek/, auto/' },
 }, async ($, on) => {
   let activeModel = 'deepseek/deepseek-flash[1m]'
   const h = setupHarness(on, {
@@ -1030,7 +1030,7 @@ test('blacklist mode (default-show): ignores models matching ignoreModelPatterns
 })
 
 test('default-show behind magpie + 1-click ignore/unignore (/expert ignore) for opaque aliases', {
-  options: { ...BASE_OPTIONS, hubUrl: 'http://192.168.254.246:8125' },
+  options: { ...BASE_OPTIONS, hubUrl: 'http://198.51.100.10:8125' },
 }, async ($, on) => {
   let activeModel = 'mythos-magpie-1529170053[1m]'
   const h = setupHarness(on, {
@@ -1097,7 +1097,7 @@ test('AbovePrompt pins header & search row while scrolling only the inner expert
 }, async ($, on) => {
   const h = setupHarness(on, {
     extraDbAgents: [
-      { agent_id: 'a-3', name: 'fe-cisdigital-cap-audit-center2', description: '审计中心前端专家仓库开发与排查', owner_user_id: 'u-me' },
+      { agent_id: 'a-3', name: 'fe-acme-cap-audit-center-v2', description: '审计中心前端专家仓库开发与排查', owner_user_id: 'u-me' },
       { agent_id: 'a-4', name: 'Kafka专家', description: '消息队列', owner_user_id: 'u-me' },
       { agent_id: 'a-5', name: 'Mongo专家', description: '文档数据库', owner_user_id: 'u-me' },
       { agent_id: 'a-6', name: 'ClickHouse专家', description: '列式分析', owner_user_id: 'u-me' },
@@ -1115,14 +1115,14 @@ test('AbovePrompt pins header & search row while scrolling only the inner expert
   expect(agentBtn?.text).not.toMatch(/def|default|默认/i)
 
   // Open expert dropdown: renders a 5-row sliding list under the pinned header/search bar,
-  // shows "不使用专家" action, and keeps long names like fe-cisdigital-cap-audit-center2 intact.
+  // shows "不使用专家" action, and keeps long names like fe-acme-cap-audit-center-v2 intact.
   await bar.press({ key: 'am:agent' })
   await h.flush()
   expect((await bar.find({ key: 'am:bar-clear-agent' }))?.text).toContain('不使用专家')
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-7' })).toBeUndefined()
   const longRow = await bar.find({ key: 'am:bar-agent:t-db:a-3' })
-  expect(longRow?.text).toContain('fe-cisdigital-cap-audit-center2')
+  expect(longRow?.text).toContain('fe-acme-cap-audit-center-v2')
 
   // Scrolling the list reveals remaining experts while keeping top bar & search input pinned.
   await bar.press({ key: 'am:bar-scroll-down' })
@@ -1142,30 +1142,30 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
     sessionId: () => sid,
     serverDefault: { team_id: 't-fe', agent_id: 'a-react', task_id: 'default' },
     extraDbAgents: [
-      { agent_id: 'a-rbac', name: 'rbac 前端专家', description: '负责 fe-cisdigital-base-rbac（用户、权限）仓库开发', owner_user_id: 'u-me' },
-      { agent_id: 'a-minmetals', name: 'minmetals-ui', description: '七包组件库开发', owner_user_id: 'u-me' },
+      { agent_id: 'a-rbac', name: 'rbac 前端专家', description: '负责 fe-acme-base-rbac（用户、权限）仓库开发', owner_user_id: 'u-me' },
+      { agent_id: 'a-acme', name: 'acme-ui', description: '七包组件库开发', owner_user_id: 'u-me' },
     ],
   })
 
-  // 1) Opening a new session in fe-cisdigital-base-rbac automatically picks rbac 前端专家 (even over server default).
-  await $.session.start({ cwd: '/Users/dev/Code/fe-cisdigital-base-rbac', surface: 'desktop', isInteractive: true })
+  // 1) Opening a new session in fe-acme-base-rbac automatically picks rbac 前端专家 (even over server default).
+  await $.session.start({ cwd: '/Users/dev/Code/fe-acme-base-rbac', surface: 'desktop', isInteractive: true })
   await h.flush()
   const rbacStatus = await $.command.run(expertCmd('status'))
   expect(rbacStatus.text).toContain('数据库团队 / rbac 前端专家')
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
 
-  // 2) Opening a new session in minmetals-ui exact-matches minmetals-ui.
+  // 2) Opening a new session in acme-ui exact-matches acme-ui.
   sid = 'proj-sess-2'
-  await $.session.start({ cwd: '/Users/dev/Code/minmetals-ui', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/dev/Code/acme-ui', surface: 'desktop', isInteractive: true })
   await h.flush()
   const uiStatus = await $.command.run(expertCmd('status'))
-  expect(uiStatus.text).toContain('数据库团队 / minmetals-ui')
+  expect(uiStatus.text).toContain('数据库团队 / acme-ui')
 
-  // 3) Manually switch to PG专家 inside minmetals-ui; next new session in minmetals-ui remembers PG专家!
+  // 3) Manually switch to PG专家 inside acme-ui; next new session in acme-ui remembers PG专家!
   await $.command.run(expertCmd('use PG专家'))
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'proj-sess-3'
-  await $.session.start({ cwd: '/Users/dev/Code/minmetals-ui', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/dev/Code/acme-ui', surface: 'desktop', isInteractive: true })
   await h.flush()
   const rememberedStatus = await $.command.run(expertCmd('status'))
   expect(rememberedStatus.text).toContain('数据库团队 / PG专家')
@@ -1244,7 +1244,7 @@ test('first-turn confirm card defaults on: supports connect-and-auto-send, switc
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
 
-  const mentionPrompt = '@packages/biz-components/src/packages/org-user-group-picker/ @packages/biz-components/src/packages/organization-picker/ 两个组件新增了哪些 props 参数'
+  const mentionPrompt = '@packages/ui/src/user-group-picker/ @packages/ui/src/org-picker/ 两个组件新增了哪些 props 参数'
   const s3First = await $.prompt.submit(userPrompt(mentionPrompt))
   expect('drop' in s3First && s3First.drop).toBeTruthy()
   const bar3 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })

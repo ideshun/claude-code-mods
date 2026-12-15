@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "0.5.2",
+  "version": "1.0.0",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team/expert/task selector, full persona/L3/L2/borrowed-memory/knowledge/skill injection, full asset tools, memory & asset governance pane, local import, and write-back.",
   "license": "MIT",
   "author": {
@@ -63,7 +63,7 @@
     "pickOnFirstTurn": {
       "type": "boolean",
       "title": "Confirm team assets on first turn",
-      "description": "When enabled on a brand-new session, submitting your first prompt opens an inline confirmation card above the input box (0 tokens spent) letting you connect the recommended expert, switch expert, or skip team assets for normal chat, then automatically sends your message.",
+      "description": "When enabled on a brand-new empty session, asks in-place via native confirmation (0 tokens spent; falls back to an inline bar card if unavailable) whether to connect the recommended expert, switch expert, or skip team assets for plain chat. Resumed sessions with existing messages skip this automatically.",
       "default": true
     },
     "autoSelectExpert": {
