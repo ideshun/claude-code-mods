@@ -21,7 +21,7 @@ docs/           共通ドキュメントとスクリーンショット（予定�
 | プラグイン | カテゴリ | 内容 | 最新リリース |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.ja-JP.md) | UI / 時間計測 | 完了した返信ごとに、合計・思考・回答・ツール時間を返信末尾へ追加 | [v0.1.5](https://github.com/ideshun/claude-code-mods/releases/tag/turn-timing-v0.1.5) |
-| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、チーム・エキスパート・タスク選択、初回インプレース確認、L3/L2/L1・共有メモリリコール、13 種の資産ツール、4 タブ管理パネル、ローカル資産インポートを提供 | [v1.0.0](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-v1.0.0) |
+| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、チーム・エキスパート・タスク選択、初回インプレース確認、L3/L2/L1・共有メモリリコール、13 種の資産ツール、4 タブ管理パネル、ローカル資産インポートを提供 | [v1.0.1](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-v1.0.1) |
 
 `turn-timing` は [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md)、[日本語](plugins/turn-timing/README.ja-JP.md)、`agent-memory` は [English](plugins/agent-memory/README.md)、[中文](plugins/agent-memory/README.zh-CN.md) のドキュメントを提供しています。
 

@@ -1,6 +1,6 @@
 {
   "name": "agent-memory",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Connect Tencent Agent Memory directly to Claude Code with an inline team/expert/task selector, full persona/L3/L2/borrowed-memory/knowledge/skill injection, full asset tools, memory & asset governance pane, local import, and write-back.",
   "license": "MIT",
   "author": {

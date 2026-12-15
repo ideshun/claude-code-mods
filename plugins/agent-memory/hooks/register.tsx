@@ -138,6 +138,7 @@ type Runtime = {
   ended: boolean
   locale: 'zh' | 'en'
   isInteractive: boolean
+  surfaceObserved: boolean
   currentSessionId: string
   workspaceKey: string
   projectName: string
@@ -205,6 +206,26 @@ async function safeHasSessionHistory($: EngineInterface): Promise<boolean> {
   } catch {
     return false
   }
+}
+
+/**
+ * Claude Desktop runs over the SDK where `session.start`'s `e.isInteractive` is `false`
+ * (only Terminal REPL sets `isInteractive: true`), and `e.surface` may still be `null`
+ * until Desktop attaches. Treat a session as interactive if any surface is attached or
+ * has rendered UI; only headless `-p` runs have both `isInteractive: false` and no surface.
+ */
+async function safeHasInteractiveSurface($: EngineInterface, rt: Runtime): Promise<boolean> {
+  if (rt.isInteractive || rt.surfaceObserved) return true
+  try {
+    const surfaces = await $.session.surfaces()
+    if (Array.isArray(surfaces) && surfaces.length > 0) {
+      rt.surfaceObserved = true
+      return true
+    }
+  } catch {
+    // ignore if surfaces() is unavailable in test harness
+  }
+  return false
 }
 
 async function safeGetWorkspacePath($: EngineInterface, fallbackCwd: string): Promise<string> {
@@ -981,8 +1002,8 @@ async function askFirstTurnAssociation(
     )).trim()
   } catch (error) {
     const errText = errorMessage(error)
-    // User explicitly dismissed / clicked Skip on the native card: proceed as plain chat without blocking.
-    if (/dismiss|cancel|skip|abort|escap/i.test(errText)) {
+    // User explicitly dismissed / cancelled the native dialog: proceed as plain chat without blocking.
+    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
       await clearSelectionAction($, rt)
       return { action: 'continue' }
     }
@@ -1848,6 +1869,7 @@ export const register: Register = (on, options) => {
     ended: false,
     locale: 'zh',
     isInteractive: true,
+    surfaceObserved: false,
     currentSessionId: '',
     workspaceKey: '',
     projectName: '',
@@ -1894,6 +1916,7 @@ export const register: Register = (on, options) => {
     const gen = ++rt.generation
     rt.ended = false
     rt.isInteractive = Boolean(e.isInteractive)
+    rt.surfaceObserved = e.surface !== null && e.surface !== undefined
     rt.currentSessionId = await $.session.id()
     const wsPath = await safeGetWorkspacePath($, e.cwd || '')
     const wsInfo = normalizeWorkspacePath(wsPath)
@@ -2234,8 +2257,11 @@ export const register: Register = (on, options) => {
     // First-turn opt-in confirmation: only on brand-new empty interactive sessions.
     // Resumed/existing sessions with prior messages never prompt again.
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) {
-      const hasHistory = await safeHasSessionHistory($)
-      if (hasHistory || !rt.isInteractive) {
+      const [hasHistory, hasSurface] = await Promise.all([
+        safeHasSessionHistory($),
+        safeHasInteractiveSurface($, rt),
+      ])
+      if (hasHistory || !hasSurface) {
         rt.firstTurnConfirmed = true
         if (hasHistory && rt.selection) {
           const sid = await getSessionId($, rt)
@@ -2889,6 +2915,7 @@ export const register: Register = (on, options) => {
   }).catch((_, e, next) => next(e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    rt.surfaceObserved = true
     if (e.props.hasSurvey || !supportsAbovePrompt(e.surface)) return next(e)
     const [ui, catalog, health, activity, toggles] = await Promise.all([
       read($, uiAtom),

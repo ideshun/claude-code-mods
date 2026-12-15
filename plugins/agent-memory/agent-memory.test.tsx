@@ -1750,4 +1750,33 @@ test('resumed session with existing messages never prompts first-turn confirmati
   expect(askCalls).toBe(4)
   expect(h.submittedPrompts).toHaveLength(4)
   expect((freshSwitched.context ?? []).join('\n')).toContain('PG专家')
+
+  // 5) Claude Desktop SDK host (session.start has isInteractive: false, surface: null, then Desktop mounts AbovePrompt):
+  // must STILL prompt first-turn confirmation (regression test for v1.0.0 SDK bug).
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'desktop-sdk-fresh'
+  mockHistory = []
+  queuedAnswers = ['关联「PG专家」（推荐）']
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const sdkBar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await sdkBar.unmount()
+
+  const sdkConnected = await $.prompt.submit(userPrompt('Desktop SDK 首轮消息'))
+  expect(askCalls).toBe(5)
+  expect(sdkConnected.drop ?? 's5-ok').toBe('s5-ok')
+  expect(h.submittedPrompts).toHaveLength(5)
+  expect((sdkConnected.context ?? []).join('\n')).toContain('PG专家')
+
+  // 6) Plain headless -p run (isInteractive: false, surface: null, no attached surface): must NOT prompt.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'headless-p-run'
+  mockHistory = []
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+
+  const headlessRes = await $.prompt.submit(userPrompt('headless print mode prompt'))
+  expect(headlessRes.drop ?? 's6-ok').toBe('s6-ok')
+  expect(askCalls).toBe(5)
+  expect(h.submittedPrompts).toHaveLength(6)
 })

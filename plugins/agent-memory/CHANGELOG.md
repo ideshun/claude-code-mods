@@ -2,6 +2,12 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.1] - 2026-12-15
+
+### Fixed
+- **First-turn confirmation on Claude Desktop (SDK host)**: In Claude Desktop, `session.start` reports `isInteractive: false` (true only for Terminal REPL), which caused `v1.0.0` to treat Desktop sessions as headless `-p` runs and skip first-turn confirmation. Now detects active UI surfaces via `$.session.surfaces()` and `ui.render(AbovePrompt)` so Claude Desktop always prompts on brand-new empty sessions while true headless `-p` runs and resumed sessions continue to skip automatically.
+- Narrowed the `$.ui.ask` dismiss matcher so engine-level errors containing generic `skip` fall back to the inline confirmation bar instead of silently clearing the selected expert.
+
 ## [1.0.0] - 2026-12-15
 
 First stable release of `agent-memory` for Claude Code (Desktop & Terminal CLI).
