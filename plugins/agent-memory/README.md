@@ -12,9 +12,11 @@ Instead of routing all model traffic through `MemoryProxy (:8096)` and stepping 
   - Click **Team** or **Expert** to open a pinned-header searchable dropdown (multi-token match on name / description / ID, Enter-to-pick, cross-team search, smooth wheel & page scrolling without jitter).
   - Supports **project directory auto-matching** (`projectAutoMatch`): matches workspace folder name to your owned experts on first visit and remembers manual picks per project.
   - Supports **server default sync** (`useServerDefault`) and account-level default locking (`/expert lock` / `/expert unlock`).
-- **In-place first-turn confirmation (`pickOnFirstTurn`)**:
-  - On a **brand-new empty session**, asks in-place via native `$.ui.ask` (0 model tokens spent) whether to connect the recommended expert, skip for plain chat, or switch to another expert — **no `Prompt blocked by a hook` warning, no duplicate user bubble, and full native `@file` / image preservation**.
+- **Single-step in-place first-turn confirmation (`pickOnFirstTurn`)**:
+  - On a **brand-new empty session**, automatically expands the searchable expert bar below while asking in-place via native `$.ui.ask` (0 model tokens spent) with two choices: **Connect selected assets & Continue** (click Submit to use the default or pick another expert below first) or **Skip (Plain Session)** (hides the card for the rest of the session until re-attached via `/expert`) — **no `Prompt blocked by a hook` warning, no duplicate user bubble, immediate Turn-1 persona & memory injection, and full native `@file` / attachment preservation**.
   - Existing/resumed sessions with prior messages automatically skip confirmation.
+- **Workspace allowlist & ignorelist (directory whitelist / blocklist)**:
+  - Scope Memory Hub traffic and `AbovePrompt` visibility by workspace path, folder name, or wildcard (`allowedWorkspaces` / `ignoredWorkspaces`), editable in Settings, the **Diagnostics & Settings** directory picker, or `/expert allow` / `/expert ignore-dir`. Ignored workspaces always take precedence over the allowlist.
 - **Full context & multi-layer recall (`prompt.compose` + `prompt.context` + `prompt.submit`)**:
   - Injects `<session_context>` (Team, Expert, active `[Task]`, identity), `L3` core persona, `L2` scene index, up to 2 read-only **borrowed shared memories** (`<borrowed_memory>`), static **Wiki & Code-Graph catalogue** (`<knowledge_tools>`), bound **Skills index** (`<agent-memory-skills>`), and optional **asset reflection guidance** (`<asset_reflection>`).
   - Performs dynamic per-turn `L1` (and optional `L0`) recall via hidden context blocks (`e.context`) without polluting chat bubbles or breaking prompt cache.
@@ -26,7 +28,7 @@ Instead of routing all model traffic through `MemoryProxy (:8096)` and stepping 
   - **Experts**: Team switcher, searchable owned-expert list, Task context picker & quick-create, quick actions (`Sync`, `Extract skill`, `Lock/Unlock default`, `Edit prompt`).
   - **Memory**: Browse `L0–L3` Markdown cards, switch between own memory and borrowed shared sources, filter by time range (`All / 24h / 7d / 30d`), semantic search, inline edit (`L1/L2/L3`), 2-click delete (`L0/L1`), and memory generation logs.
   - **Assets**: Manage bound/unbound team Wiki & Code-Graph assets, 1-click Code-Graph re-index (`Sync`), list & extract cloud Skills, borrow/unbind shared team memories, and **import local `.claude/skills` & recent Claude Code JSONL sessions**.
-  - **Diagnostics & Settings**: 3-service health probe (`Hub` / `Kernel` / `Knowledge`), Hub multi-instance discovery, model blacklist management, Proxy conflict detection, and live runtime toggles.
+  - **Diagnostics & Settings**: 3-service health probe (`Hub` / `Kernel` / `Knowledge`), Hub multi-instance discovery, workspace allowlist/ignorelist directory picker, model blacklist management, Proxy conflict detection, and live runtime toggles.
 - **Async L0 write-back & skill learning**:
   - Writes completed turns back to `L0` (`writeMemory`, configurable minimum length `writeMinChars`, default `5`, `0` = unlimited) and optionally archives tool traces for skill extraction (`skillLearning`).
 
@@ -101,7 +103,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `defaultAgentId` | Default Agent ID | string | `""` | Optional fallback expert ID when no server default is configured. |
 | `useServerDefault` | Use Agent Memory default expert | boolean *(Live toggle)* | `true` | When `true`, new sessions automatically switch to the server-configured default Team/Agent (`user-session-default/get`), unless overridden by project directory match. When `false`, prefers the last locally selected expert and falls back to server default. |
 | `projectAutoMatch` | Auto-bind & match expert per project directory | boolean *(Live toggle)* | `true` | Remembers the last manually chosen expert per workspace folder; on first visit to a directory, matches the folder name against your owned experts' names and descriptions before falling back to the default expert. |
-| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *(Live toggle)* | `true` | On a **brand-new empty session**, asks in-place via native `$.ui.ask` (0 tokens spent; falls back to an inline bar card if unsupported) whether to connect the recommended expert, switch expert, or skip for plain chat. Resumed sessions with prior messages skip automatically. |
+| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *(Live toggle)* | `true` | On a **brand-new empty session**, auto-expands the searchable expert bar below and asks in-place via native `$.ui.ask` (0 tokens spent; falls back to an inline bar card if unsupported): **Connect selected assets & Continue** or **Skip (Plain Session)** (hiding the card cleanly for this session). Resumed sessions with prior messages skip automatically. |
 | `autoSelectExpert` | Auto-select fallback expert | boolean | `true` | Automatically picks your first available owned expert when neither a server default, project match, nor local choice exists. |
 
 > **Expert resolution order on a new session**:
@@ -143,11 +145,13 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `writeAssistant` | Include assistant reply in write-back | boolean | `true` | Pairs the assistant's final answer with the user message when writing back to `L0`. |
 | `skillLearning` | Enable skill learning | boolean *(Live toggle)* | `false` | Asynchronously sends completed turns (user prompt, tool calls/results, and assistant reply) to kernel `/v3/skill/conversation/add` for skill extraction. |
 
-### 6. UI, Model Filtering & Performance
+### 6. UI, Workspace / Model Filtering & Performance
 
 | Key | Settings Title | Type / Range | Default | Description |
 | --- | --- | --- | --- | --- |
 | `showSelectorBar` | Show selector bar above prompt | boolean *(Live toggle)* | `true` | Displays the inline Team / Expert selector bar directly above the input box (`AbovePrompt`). |
+| `allowedWorkspaces` | Enabled workspaces / directories (allowlist) | string (`,`, `;`, or newline list) | `""` | Workspace paths (matching subdirectories automatically), `~/` paths, folder names, or wildcard patterns (e.g. `fe-*`). Leave empty to enable on all workspaces; when set, only matching workspaces connect to Memory Hub and show the card. Also editable live in the Panel. |
+| `ignoredWorkspaces` | Ignored workspaces / directories (blocklist) | string (`,`, `;`, or newline list) | `""` | Workspace paths, folder names, or wildcard patterns where Agent Memory stays completely idle (no Hub calls, no injection, no write-back, no card). **Always takes precedence over `allowedWorkspaces`**. Also editable live in the Panel. |
 | `ignoreModelPatterns` | Ignored models (blacklist) | string (`,`, `;`, or newline list) | `""` | Model IDs, prefixes (e.g. `deepseek/`, `auto/`), or label keywords where the selector bar and memory injection stay hidden/inactive. Leave empty to stay active on all models; individual models can also be ignored via `/expert ignore`. |
 | `requireMatchingBaseUrl` | Require ANTHROPIC_BASE_URL domain match (direct mode) | boolean *(Live toggle)* | `false` | Optional strict check: when `ANTHROPIC_BASE_URL` points to a non-loopback host whose domain differs from `hubUrl`, hides the plugin. Behind local loopback gateways (`127.0.0.1` / `localhost`), automatically falls back to `ignoreModelPatterns`. |
 | `language` | Language | `"Auto"` \| `"中文"` \| `"English"` | `"Auto"` | UI language for the selector bar, side Panel, and command outputs. `Auto` follows `LC_ALL` / `LC_MESSAGES` / `LANG` (defaults to English if unset on macOS Desktop GUI). |
@@ -179,7 +183,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `/expert` | Open the 4-tab Agent Memory panel (`Pane`) |
 | `/expert list` | List visible teams and your owned experts |
 | `/expert use <name-or-id>` | Switch expert for the current session |
-| `/expert clear` | Disconnect expert (plain chat) for the current session |
+| `/expert clear` | Disconnect expert and hide card for the current session (plain session) |
 | `/expert sync` | Force-refresh teams, experts, bindings, tasks, and profile caches |
 | `/expert task [list \| use <id> \| clear \| new <title> [\| desc] \| done [id]]` | View, bind, create, or complete a Task context |
 | `/expert create-skill [hint]` | Extract a cloud skill from the current session's recent turns |
@@ -187,6 +191,9 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `/expert prompt [show \| set <text> \| desc <text>]` | View or update the active expert's system prompt / description |
 | `/expert import-local [list \| skills \| sessions \| all]` | Scan & import local `.claude/skills` and recent `~/.claude/projects` JSONL sessions |
 | `/expert reflect [on \| off]` | Toggle `<asset_reflection>` evaluation mode |
+| `/expert workspace` | Show current workspace status and active allowlist/ignorelist rules |
+| `/expert allow [dir\|pattern]` / `/expert unallow [dir\|all]` | Add or remove a runtime workspace allowlist rule |
+| `/expert ignore-dir [dir\|pattern]` / `/expert unignore-dir [dir\|all]` | Add or remove a runtime workspace ignorelist rule |
 | `/expert ignore [show \| add \| remove]` | Hide/re-enable the plugin for specific model IDs |
 | `/expert status` | Probe Hub / Kernel / Knowledge health and show active expert, task & bindings |
 | `/expert help` | Show command reference |

@@ -2,6 +2,17 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.2] - 2026-12-15
+
+### Added
+- **Workspace allowlist & ignorelist (`allowedWorkspaces` / `ignoredWorkspaces`)**: Control which directories connect to Agent Memory Hub and show the `AbovePrompt` card. When the allowlist is empty, all workspaces are enabled by default; when configured, only matching paths/names/wildcards activate; ignored workspaces always take precedence and stay completely idle (0 Hub requests, no card).
+- **Interactive directory picker & `/expert` workspace commands**: Manage rules live in the **Diagnostics & Settings** tab (1-click current/parent directory, recent/sibling directories, custom path/wildcard input) or via `/expert workspace`, `/expert allow`, `/expert unallow`, `/expert ignore-dir`, and `/expert unignore-dir`.
+- **Hide card on plain session skip**: Choosing **Skip (Plain Session)** on first turn (or clicking **No expert** / `/expert clear` mid-session) now hides the `AbovePrompt` card cleanly for the rest of the session until re-attached via `/expert` or `/expert use`.
+
+### Improved
+- **Single-step in-place first-turn confirmation on cold-start Claude Desktop**: Removed the cold-start `surfaces()` gate that prevented first-turn confirmation on Desktop SDK sessions. On brand-new empty sessions, the searchable expert bar auto-expands right below while native `$.ui.ask` offers two concise choices (**Connect selected assets & Continue** / **Skip (Plain Session)**) — 1-step confirm or search-and-switch with zero `Prompt blocked by a hook`, zero duplicate first message, and immediate Turn-1 expert persona & memory injection.
+- **Cleaner first-turn UI**: Unified confirmation labels to **关联已选资产并继续** / **不关联（普通会话）** and hid the redundant **No expert** button inside the bottom bar while the first-turn confirmation dialog is open (kept available when opening the dropdown mid-session).
+
 ## [1.0.1] - 2026-12-15
 
 ### Fixed

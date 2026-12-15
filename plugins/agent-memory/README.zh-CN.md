@@ -12,9 +12,11 @@
   - 点击团队或专家展开**头部与搜索框固顶、内部列表滚轮/翻页滚动**的下拉面板，支持多词模糊搜索（名称 / 简介 / ID）、回车直选首项、跨团队命中与一键「不使用专家」。
   - **按项目目录自动匹配与记忆（`projectAutoMatch`）**：首次打开某项目目录时自动按目录名匹配本人名下专家，并记住该目录的手动选择。
   - **服务端默认专家同步（`useServerDefault`）**：支持自动同步 `user-session-default/get`，并支持通过 `/expert lock` / `/expert unlock` 或面板一键锁定/解除账号默认专家。
-- **全新会话就地确认（`pickOnFirstTurn`）**：
-  - 仅在**全新空白会话**发送首条消息时，通过原生 `$.ui.ask` 就地询问（0 模型 Token 消耗）：关联推荐专家、不关联（普通对话）或切换其他专家——**无 `Prompt blocked by a hook` 提示、消息不会重复发送，且完整保留原生 `@文件/@目录` 展开与图片/文件附件**。
+- **全新会话单步就地确认（`pickOnFirstTurn`）**：
+  - 仅在**全新空白会话**发送首条消息时，自动在下方展开完整可搜索专家列表，同时通过原生 `$.ui.ask` 就地弹出两项确认（0 模型 Token 消耗）：**关联已选资产并继续**（直接提交沿用推荐专家，或在下方搜索换人后再点提交）或 **不关联（普通会话）**（选择后自动隐藏本会话卡片，随时可通过 `/expert` 重新启用）——**无 `Prompt blocked by a hook` 提示、消息不会重复发送，首轮即注入专家画像与记忆，且完整保留原生 `@文件/@目录` 与附件**。
   - 已有历史消息的恢复会话自动跳过首次确认。
+- **工作空间启用 / 忽略清单（黑白名单）**：
+  - 支持通过插件设置（`allowedWorkspaces` / `ignoredWorkspaces`）、侧边面板「诊断与开关」目录选择器或 `/expert allow` / `/expert ignore-dir` 按目录/路径/通配符精细控制是否启用 Memory Hub 与显示卡片；忽略清单始终优先于启用清单。
 - **首轮即生效的多层记忆与资产上下文注入**：
   - 自动注入 `<session_context>`（团队、专家、当前 `[Task]`）、`L3` 核心人设、`L2` 场景索引、最多 2 个只读**借用共享记忆**（`<borrowed_memory>`）、**Wiki & Code-Graph 静态目录**（`<knowledge_tools>`）、绑定 **Skills 目录**（`<agent-memory-skills>`）及可选**资产自评反思引导**（`<asset_reflection>`）。
   - 每轮通过隐藏上下文通道（`e.context`）动态召回 `L1`（及可选 `L0`）记忆，不污染聊天气泡、不破坏 Prompt Cache；首轮未触发 `prompt.compose` 时也会立即在 `prompt.submit` 注入专家画像，`/compact` 压缩后自动重注。
@@ -24,7 +26,7 @@
   - **专家**：团队与专家搜索切换、Task 任务上下文绑定与快速新建、快捷操作（`同步资产`、`提炼技能`、`设为/解除默认`、`改Prompt`）。
   - **记忆**：`L0–L3` Markdown 卡片浏览、自有/借用共享记忆源切换、`全部 / 24h / 7d / 30d` 时间范围过滤、语义检索、`L1/L2/L3` 内联编辑、`L0/L1` 二次确认删除、记忆提炼日志观测。
   - **资产**：团队 Wiki 与 Code-Graph 绑定/解绑、Code-Graph 一键重新索引（`Sync`）、云端 Skills 列表与会话提炼、团队共享记忆借用/解绑、**本地 `.claude/skills` 与最近 JSONL 会话扫描导入**。
-  - **诊断与开关**：Hub / Kernel / Knowledge 三服务健康检测、Hub 多实例发现、模型黑名单管理、MemoryProxy 冲突告警与全部运行时开关。
+  - **诊断与开关**：Hub / Kernel / Knowledge 三服务健康检测、Hub 多实例发现、工作空间启用/忽略清单目录选择器、模型黑名单管理、MemoryProxy 冲突告警与全部运行时开关。
 - **异步 L0 写回与技能自学习**：
   - 每轮结束后异步写回 L0 对话记忆（`writeMemory` 默认开启，最小长度阈值 `writeMinChars` 默认 `5`，设 `0` 不限制）；可选开启 `skillLearning` 归档完整工具调用轨迹用于技能提炼。
 
@@ -99,7 +101,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `defaultAgentId` | Default Agent ID | string | `""` | 可选本地兜底专家 ID，仅在服务端未设置默认专家时生效。 |
 | `useServerDefault` | Use Agent Memory default expert | boolean *（支持面板即时切换）* | `true` | 开启时，新建会话优先同步 Agent Memory 服务端默认专家（`user-session-default/get`，若项目目录已命中则优先目录匹配）；关闭时优先沿用本地上次手动选择的专家，未选过再回退到服务端默认。 |
 | `projectAutoMatch` | Auto-bind & match expert per project directory | boolean *（支持面板即时切换）* | `true` | 按工作区目录记住上次手动选择的专家；首次进入某项目目录时，自动用目录名匹配本人名下专家的名称与简介，未命中再回退到默认专家。 |
-| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *（支持面板即时切换）* | `true` | 在**全新空白会话**发送首条消息时，通过原生 `$.ui.ask` 就地询问（0 Token 消耗；宿主不支持时回退到上方确认条）：关联推荐专家、切换其他专家或不关联（普通对话）。已有历史消息的恢复会话自动跳过。 |
+| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *（支持面板即时切换）* | `true` | 在**全新空白会话**发送首条消息时，自动展开下方专家搜索列表并通过原生 `$.ui.ask` 单步就地询问（0 Token 消耗；宿主不支持时回退到上方确认条）：**关联已选资产并继续** 或 **不关联（普通会话）**（跳过后自动隐藏本会话卡片）。已有历史消息的恢复会话自动跳过。 |
 | `autoSelectExpert` | Auto-select fallback expert | boolean | `true` | 当无服务端默认、无项目匹配且无本地历史记录时，自动选入首个本人名下可用专家。 |
 
 > **新会话默认专家优先级**：
@@ -141,11 +143,13 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `writeAssistant` | Include assistant reply in write-back | boolean | `true` | `L0` 写回时同时保存助手最终回复，与用户提问配对存储。 |
 | `skillLearning` | Enable skill learning | boolean *（支持面板即时切换）* | `false` | 每轮完成后按会话串行归档用户提问、工具调用/结果与助手回复至 `/v3/skill/conversation/add`，用于云端技能抽取。 |
 
-### 6. 界面、模型过滤与性能
+### 6. 界面、工作空间/模型过滤与性能
 
 | 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `showSelectorBar` | Show selector bar above prompt | boolean *（支持面板即时切换）* | `true` | 是否在输入框正上方展示团队 / 专家选择栏（`AbovePrompt`）。 |
+| `allowedWorkspaces` | Enabled workspaces / directories (allowlist) | string（`,` / `;` / 换行分隔） | `""` | 工作空间启用清单（白名单），支持绝对路径（自动覆盖子目录）、`~/`、目录名与通配符（如 `fe-*`）。留空默认全部工作空间启用；配置后仅匹配目录走 Memory Hub 并显示卡片。可在侧边面板实时增删。 |
+| `ignoredWorkspaces` | Ignored workspaces / directories (blocklist) | string（`,` / `;` / 换行分隔） | `""` | 工作空间忽略清单（黑名单），命中目录完全停用（不请求 Hub、不注入、不写回、不显示卡片）。**始终优先于启用清单**；可在侧边面板实时增删。 |
 | `ignoreModelPatterns` | Ignored models (blacklist) | string（`,` / `;` / 换行分隔） | `""` | 模型黑名单（支持模型 ID、前缀如 `deepseek/`、`auto/` 或标签关键词）。留空默认对所有模型生效；也可通过 `/expert ignore` 按单个模型快速屏蔽。 |
 | `requireMatchingBaseUrl` | Require ANTHROPIC_BASE_URL domain match (direct mode) | boolean *（支持面板即时切换）* | `false` | 可选直连域名校验：当 `ANTHROPIC_BASE_URL` 为非本机地址且域名与 `hubUrl` 不一致时自动隐藏插件；经本机网关（`127.0.0.1` / `localhost`）代理时自动回退到黑名单策略。 |
 | `language` | Language | `"Auto"` \| `"中文"` \| `"English"` | `"Auto"` | 顶栏、侧边面板与命令输出语言。`Auto` 读取 `LC_ALL` / `LC_MESSAGES` / `LANG`（macOS 桌面端未带 `zh` 环境变量时默认英文，可手动固定为 `中文`）。 |
@@ -177,7 +181,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `/expert` | 打开 4-Tab Agent Memory 侧边面板 |
 | `/expert list` | 列出可见团队与本人名下专家 |
 | `/expert use <名称或ID>` | 切换当前会话专家 |
-| `/expert clear` | 取消关联当前会话专家（进入普通对话） |
+| `/expert clear` | 取消关联当前会话专家并隐藏本会话卡片（进入普通会话） |
 | `/expert sync` | 强制刷新团队、专家、绑定关系、Task 与画像缓存 |
 | `/expert task [list \| use <id> \| clear \| new <标题> [\| 描述] \| done [id]]` | 查看、绑定、新建或完成 Task 任务上下文 |
 | `/expert create-skill [提示]` | 按当前会话近期对话立即提炼云端技能 |
@@ -185,6 +189,9 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `/expert prompt [show \| set <内容> \| desc <简介>]` | 查看或在线修改当前专家的 Prompt / 简介 |
 | `/expert import-local [list \| skills \| sessions \| all]` | 扫描并导入本地 `.claude/skills` 与近期 JSONL 会话 |
 | `/expert reflect [on \| off]` | 开关资产自评反思模式（`<asset_reflection>`） |
+| `/expert workspace` | 查看当前工作空间启用状态及启用/忽略清单 |
+| `/expert allow [目录或模式]` / `/expert unallow [目录\|all]` | 将目录或通配符加入/移出运行时启用清单（白名单） |
+| `/expert ignore-dir [目录或模式]` / `/expert unignore-dir [目录\|all]` | 将目录或通配符加入/移出运行时忽略清单（黑名单） |
 | `/expert ignore [show \| add \| remove]` | 管理模型黑名单（按模型隐藏插件） |
 | `/expert status` | 检测 Hub / Kernel / Knowledge 连通性并查看当前专家、任务与绑定摘要 |
 | `/expert help` | 显示完整命令帮助 |
