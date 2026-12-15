@@ -1238,20 +1238,38 @@ test('first-turn confirm card defaults on: supports connect-and-auto-send, switc
   const s2Ctx = await $.prompt.context({ blocks: [] })
   expect(s2Ctx.blocks.find(b => b.name === 'agentMemory')?.text).toContain('<session_context>')
 
-  // 3) New session with @file mention: clicking confirm preserves draft instead of plugin auto-submit.
+  // 3) New session with @file/@folder mentions: clicking confirm auto-submits immediately (preserves paths in text).
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'confirm-sess-3'
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
 
-  const beforeSubmits = h.submittedPrompts.length
-  const s3First = await $.prompt.submit(userPrompt('请审查 @src/app.ts 的性能'))
+  const mentionPrompt = '@packages/biz-components/src/packages/org-user-group-picker/ @packages/biz-components/src/packages/organization-picker/ 两个组件新增了哪些 props 参数'
+  const s3First = await $.prompt.submit(userPrompt(mentionPrompt))
   expect('drop' in s3First && s3First.drop).toBeTruthy()
   const bar3 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   await bar3.press({ key: 'am:confirm-attach' })
   await h.flush()
   await bar3.unmount()
-  expect(h.submittedPrompts.length).toBe(beforeSubmits)
+  expect(h.submittedPrompts).toContain(mentionPrompt)
+
+  // 4) New session with binary image attachment: clicking confirm preserves draft instead of auto-submitting without the image.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'confirm-sess-4'
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const beforeAttachmentSubmits = h.submittedPrompts.length
+  const s4First = await $.prompt.submit({
+    ...userPrompt('看下这张截图报错'),
+    attachments: [{ type: 'image', mediaType: 'image/png', filename: 'err.png' }],
+  })
+  expect('drop' in s4First && s4First.drop).toBeTruthy()
+  const bar4 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar4.press({ key: 'am:confirm-attach' })
+  await h.flush()
+  await bar4.unmount()
+  expect(h.submittedPrompts.length).toBe(beforeAttachmentSubmits)
 })
 
 test('first-turn confirm "Skip (Plain Chat) & Send" sends without memory injection or L0 write-back', {

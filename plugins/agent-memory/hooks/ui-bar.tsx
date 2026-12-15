@@ -354,8 +354,8 @@ export function renderAbovePromptBar({
             <Text dimColor size="caption" wrap="truncate">
               {msg(
                 locale,
-                '当前消息含附件或 @引用，选择后请按回车发送',
-                'Message has attachment/@mention — press Enter after choosing',
+                '当前消息含图片/文件附件，选择后请按回车发送',
+                'Message has image/file attachment — press Enter after choosing',
               )}
             </Text>
           )}

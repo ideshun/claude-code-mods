@@ -227,18 +227,18 @@ async function safeSubmitPrompt($: EngineInterface, text: string): Promise<boole
   const clean = text.trim()
   if (clean === '') return false
   try {
-    await $.prompt.submit({ text: clean, asUser: true })
-    return true
+    const res = await $.prompt.submit({ text: clean, asUser: true })
+    return !(res && typeof res === 'object' && 'drop' in res && Boolean(res.drop))
   } catch {
     return false
   }
 }
 
 function canAutoResendPrompt(text: string, hasAttachments: boolean): boolean {
+  // Only binary attachments (images/audio/documents) cannot be re-sent via $.prompt.submit.
+  // @file/@folder mentions are preserved as paths in text and can be auto-submitted directly.
   if (hasAttachments) return false
-  if (text.trim() === '') return false
-  // Plugin-submitted prompts do not expand @file mentions; keep draft for manual Enter in that case.
-  return !/(?:^|\s)@\S/.test(text)
+  return text.trim() !== ''
 }
 
 async function safeReadModelLabels($: EngineInterface): Promise<Record<string, string>> {
@@ -902,8 +902,31 @@ async function consumeAndMaybeAutoSend($: EngineInterface, rt: Runtime) {
     if (!rt.sessionSkipped && rt.selection) {
       await getAgentProfile($, rt.api, rt.selection).catch(() => null)
     }
-    await safeFillPrompt($, '')
-    await safeSubmitPrompt($, pending)
+    const sent = await safeSubmitPrompt($, pending)
+    if (sent) {
+      await safeFillPrompt($, '')
+    } else {
+      await safeFillPrompt($, pending)
+      try {
+        $.ui.toast(
+          msg(rt.locale, '自动发送未成功，草稿已保留在输入框，请按回车发送', 'Auto-send did not complete; draft kept — press Enter to send'),
+          { timeoutMs: 4500 },
+        )
+      } catch {
+        // ignore if toast unavailable
+      }
+    }
+  } else if (pending !== '' && !autoSend) {
+    try {
+      $.ui.toast(
+        rt.selection && !rt.sessionSkipped
+          ? msg(rt.locale, `已关联「${rt.selection.agentName}」，当前消息含附件，请按回车发送`, `Connected "${rt.selection.agentName}" — message has attachment, press Enter to send`)
+          : msg(rt.locale, '已设为普通对话，当前消息含附件，请按回车发送', 'Plain chat selected — message has attachment, press Enter to send'),
+        { timeoutMs: 4500 },
+      )
+    } catch {
+      // ignore if toast unavailable
+    }
   }
 }
 
