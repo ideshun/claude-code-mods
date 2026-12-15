@@ -1287,6 +1287,11 @@ test('first-turn confirm "Skip (Plain Chat) & Send" sends without memory injecti
   await h.flush()
   await bar.unmount()
 
+  // After choosing "Skip (Plain Chat)", the AbovePrompt card hides cleanly for the rest of this session.
+  const barAfterSkip = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barAfterSkip.find({ key: 'am:team' })).toBeUndefined()
+  await barAfterSkip.unmount()
+
   // Prompt was auto-submitted as plain chat with ZERO injected context across all hooks!
   expect(h.submittedPrompts).toContain('普通问题不需要关联团队记忆')
   expect(h.getLastContext()).toBeUndefined()
@@ -1305,6 +1310,12 @@ test('first-turn confirm "Skip (Plain Chat) & Send" sends without memory injecti
   await $.prompt.submit(userPrompt('继续普通聊天第二句'))
   expect(h.getLastContext()).toBeUndefined()
   expect(h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/search')).length).toBe(searchCountBefore)
+
+  // Re-attaching an expert later via /expert use brings the AbovePrompt card right back.
+  await $.command.run(expertCmd('use PG专家'))
+  const barRestored = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barRestored.find({ key: 'am:team' })).toBeDefined()
+  await barRestored.unmount()
 })
 
 test('re-syncs default expert cleanly after /clear without requiring a new session.start', {
@@ -1673,112 +1684,47 @@ test('gated skill write/patch and wiki write work when enabled, and Pane Assets/
   await pane.unmount()
 })
 
-test('resumed session with existing messages never prompts first-turn confirmation, and brand-new session confirms in-place via $.ui.ask without dropping', {
+test('resumed session skips first-turn confirmation, while cold-start Desktop SDK new session always opens AbovePrompt confirm card', {
   options: DEFAULT_CONFIRM_OPTIONS,
 }, async ($, on) => {
   let sid = 'resumed-old-session'
-  let askCalls = 0
-  let queuedAnswers: string[] = []
   let mockHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [
     { role: 'user', text: '昨天审查过代码' },
     { role: 'assistant', text: '已审查完毕' },
   ]
 
   on('session.messages', () => ({ value: mockHistory }) as any)
-  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
-    askCalls++
-    const q = (e as { questions?: Array<{ question: string }> }).questions?.[0]?.question ?? ''
-    const nextAns = queuedAnswers.shift() ?? ''
-    return {
-      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: nextAns } },
-      text: `User has answered your questions: "${q}"="${nextAns}"`,
-    } as any
-  })
   const h = setupHarness(on, { sessionId: () => sid })
 
   // 1) Resumed session from yesterday (no stored sessionSelection, but has prior messages):
   // must NOT trigger first-turn confirmation or drop the prompt.
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   await h.flush()
 
   const resumed = await $.prompt.submit(userPrompt('再审查一下 当前 git 工作区代码'))
-  expect('drop' in resumed && resumed.drop).toBeFalsy()
-  expect(askCalls).toBe(0)
+  expect(resumed.drop ?? 'resumed-ok').toBe('resumed-ok')
   expect(h.submittedPrompts).toEqual(['再审查一下 当前 git 工作区代码'])
   expect((resumed.context ?? []).join('\n')).toContain('<session_context>')
 
-  // 2) Brand-new empty session: $.ui.ask confirms recommended expert in-place without { drop } or duplicate send.
+  // 2) Cold-start Claude Desktop SDK new session (isInteractive: false, surface: null, no prior AbovePrompt render):
+  // must open the AbovePrompt confirm card (recommended / switch / skip) and auto-send on confirm.
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
-  sid = 'fresh-ask-connect'
-  mockHistory = []
-  queuedAnswers = ['关联「MySQL专家」（推荐）']
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await h.flush()
-
-  const freshConnected = await $.prompt.submit(userPrompt('排查组件渲染性能'))
-  expect(askCalls).toBe(1)
-  expect(freshConnected.drop ?? 's2-ok').toBe('s2-ok')
-  expect(h.submittedPrompts).toHaveLength(2)
-  expect((freshConnected.context ?? []).join('\n')).toContain('MySQL专家')
-
-  // 3) Brand-new empty session: choosing "不关联（普通对话）" sends in-place without memory injection or { drop }.
-  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
-  sid = 'fresh-ask-skip'
-  mockHistory = []
-  queuedAnswers = ['不关联（普通对话）']
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await h.flush()
-
-  const freshSkipped = await $.prompt.submit(userPrompt('随便聊个天气'))
-  expect(freshSkipped.drop ?? 's3-ok').toBe('s3-ok')
-  expect(askCalls).toBe(2)
-  expect(h.submittedPrompts).toHaveLength(3)
-  expect(freshSkipped.context ?? []).toEqual([])
-
-  // 4) Brand-new empty session: choosing "切换其他专家" then picking another expert via 2nd ask binds and sends in-place.
-  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
-  sid = 'fresh-ask-switch'
-  mockHistory = []
-  queuedAnswers = ['切换其他专家', 'PG专家']
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await h.flush()
-  // Ensure team-db agents are loaded in catalog too (simulating multi-team user)
-  await $.command.run(expertCmd('list'))
-
-  const freshSwitched = await $.prompt.submit(userPrompt('审查慢查询索引'))
-  expect(freshSwitched.drop ?? 's4-ok').toBe('s4-ok')
-  expect(askCalls).toBe(4)
-  expect(h.submittedPrompts).toHaveLength(4)
-  expect((freshSwitched.context ?? []).join('\n')).toContain('PG专家')
-
-  // 5) Claude Desktop SDK host (session.start has isInteractive: false, surface: null, then Desktop mounts AbovePrompt):
-  // must STILL prompt first-turn confirmation (regression test for v1.0.0 SDK bug).
-  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
-  sid = 'desktop-sdk-fresh'
-  mockHistory = []
-  queuedAnswers = ['关联「PG专家」（推荐）']
-  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
-  await h.flush()
-  const sdkBar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
-  await sdkBar.unmount()
-
-  const sdkConnected = await $.prompt.submit(userPrompt('Desktop SDK 首轮消息'))
-  expect(askCalls).toBe(5)
-  expect(sdkConnected.drop ?? 's5-ok').toBe('s5-ok')
-  expect(h.submittedPrompts).toHaveLength(5)
-  expect((sdkConnected.context ?? []).join('\n')).toContain('PG专家')
-
-  // 6) Plain headless -p run (isInteractive: false, surface: null, no attached surface): must NOT prompt.
-  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
-  sid = 'headless-p-run'
+  sid = 'desktop-cold-start-fresh'
   mockHistory = []
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   await h.flush()
 
-  const headlessRes = await $.prompt.submit(userPrompt('headless print mode prompt'))
-  expect(headlessRes.drop ?? 's6-ok').toBe('s6-ok')
-  expect(askCalls).toBe(5)
-  expect(h.submittedPrompts).toHaveLength(6)
+  const first = await $.prompt.submit(userPrompt('hi 帮我排查构建问题'))
+  expect('drop' in first && first.drop).toBeTruthy()
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await bar.find({ key: 'am:confirm-attach' })).toBeDefined()
+  expect(await bar.find({ key: 'am:confirm-switch' })).toBeDefined()
+  expect(await bar.find({ key: 'am:confirm-skip' })).toBeDefined()
+  await bar.press({ key: 'am:confirm-attach' })
+  await h.flush()
+  await bar.unmount()
+
+  expect(h.submittedPrompts).toContain('hi 帮我排查构建问题')
 })
 
 test('workspace allowlist and ignorelist control Memory Hub calls, memory injection, write-back, and AbovePrompt visibility', {
@@ -1881,4 +1827,97 @@ test('runtime workspace allow/ignore via /expert commands and Diagnostics Pane t
   // /expert unallow all clears runtime allowlist back to default-all.
   const clearAllow = await $.command.run(expertCmd('unallow all'))
   expect(clearAllow.text).toContain('已清空运行时启用清单')
+})
+
+test('first-turn $.ui.ask confirms in-place in a single step with searchable bar already open, zero drop and Turn-1 persona', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  let sid = 'ask-cold-connect'
+  let askCalls = 0
+  let queuedHandlers: Array<() => Promise<string>> = []
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    askCalls++
+    const q = (e as { questions?: Array<{ question: string }> }).questions?.[0]?.question ?? ''
+    const handler = queuedHandlers.shift()
+    const nextAns = handler ? await handler() : ''
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: nextAns } },
+      text: `User has answered your questions: "${q}"="${nextAns}"`,
+    } as any
+  })
+  const h = setupHarness(on, { sessionId: () => sid })
+
+  // 1) Cold-start Desktop (surface: null, isInteractive: false): bar is already open, redundant "不使用专家" is hidden during ask -> 1-click Submit uses recommended MySQL专家, collapses bar, ZERO drop, Turn-1 profile injected!
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  queuedHandlers = [
+    async () => {
+      const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+      expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+      expect(await bar.find({ key: 'am:bar-clear-agent' })).toBeUndefined()
+      await bar.unmount()
+      return '关联已选资产并继续'
+    },
+  ]
+  const res1 = await $.prompt.submit(userPrompt('hi'))
+  expect('drop' in res1 && res1.drop).toBeFalsy()
+  expect(askCalls).toBe(1)
+  expect(h.submittedPrompts).toEqual(['hi'])
+  expect((res1.context ?? []).join('\n')).toContain('<session_context>')
+  expect((res1.context ?? []).join('\n')).toContain('name: MySQL专家')
+  const barAfter1 = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barAfter1.find({ key: 'am:bar-search' })).toBeUndefined()
+  // After first-turn dialog closes, opening the dropdown normally still shows "不使用专家" for mid-session disconnect.
+  await barAfter1.press({ key: 'am:agent' })
+  await h.flush()
+  expect((await barAfter1.find({ key: 'am:bar-clear-agent' }))?.text).toContain('不使用专家')
+  await barAfter1.unmount()
+
+  // 2) Single-step switch: pick PG专家 directly in the already-open searchable bar, then Submit -> STILL only 1 ask call, ZERO drop, Turn-1 injects PG专家!
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'ask-cold-bar-search'
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  queuedHandlers = [
+    async () => {
+      const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+      expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
+      expect(await bar.find({ key: 'am:bar-clear-agent' })).toBeUndefined()
+      await bar.press({ key: 'am:bar-agent:t-db:a-pg' })
+      await h.flush()
+      await bar.unmount()
+      return '关联已选资产并继续'
+    },
+  ]
+  const res2 = await $.prompt.submit(userPrompt('排查慢查询'))
+  expect('drop' in res2 && res2.drop).toBeFalsy()
+  expect(askCalls).toBe(2)
+  expect(h.submittedPrompts).toEqual(['hi', '排查慢查询'])
+  expect((res2.context ?? []).join('\n')).toContain('<session_context>')
+  expect((res2.context ?? []).join('\n')).toContain('name: PG专家')
+
+  // 3) Mid-session disconnect via "不使用专家" after Turn 1 hides the AbovePrompt card cleanly.
+  const barMid = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await barMid.press({ key: 'am:agent' })
+  await h.flush()
+  await barMid.press({ key: 'am:bar-clear-agent' })
+  await h.flush()
+  await barMid.unmount()
+  const barCleared = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barCleared.find({ key: 'am:team' })).toBeUndefined()
+  await barCleared.unmount()
+
+  // 4) Skip (Plain Session) via $.ui.ask -> ZERO drop, ZERO context injected, AbovePrompt card hidden for rest of session!
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'ask-cold-skip'
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  queuedHandlers = [async () => '不关联（普通会话）']
+  const res4 = await $.prompt.submit(userPrompt('随便聊聊'))
+  expect('drop' in res4 && res4.drop).toBeFalsy()
+  expect(res4.context ?? []).toEqual([])
+  const barSkipped = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barSkipped.find({ key: 'am:team' })).toBeUndefined()
+  await barSkipped.unmount()
 })

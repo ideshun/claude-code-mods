@@ -294,6 +294,8 @@ export type AgentMemoryUiState = {
   workspaceDraft: string
   endpointActive: boolean
   endpointReason: string
+  sessionSkipped: boolean
+  firstTurnAsking: boolean
   loading: boolean
   error: string
   proxyWarning: string

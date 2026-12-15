@@ -43,6 +43,8 @@ export const initialUiState: AgentMemoryUiState = {
   workspaceDraft: '',
   endpointActive: true,
   endpointReason: '',
+  sessionSkipped: false,
+  firstTurnAsking: false,
   loading: false,
   error: '',
   proxyWarning: '',

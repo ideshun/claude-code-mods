@@ -140,8 +140,6 @@ type Runtime = {
   generation: number
   ended: boolean
   locale: 'zh' | 'en'
-  isInteractive: boolean
-  surfaceObserved: boolean
   currentSessionId: string
   homeDir: string
   workspaceKey: string
@@ -213,26 +211,6 @@ async function safeHasSessionHistory($: EngineInterface): Promise<boolean> {
   } catch {
     return false
   }
-}
-
-/**
- * Claude Desktop runs over the SDK where `session.start`'s `e.isInteractive` is `false`
- * (only Terminal REPL sets `isInteractive: true`), and `e.surface` may still be `null`
- * until Desktop attaches. Treat a session as interactive if any surface is attached or
- * has rendered UI; only headless `-p` runs have both `isInteractive: false` and no surface.
- */
-async function safeHasInteractiveSurface($: EngineInterface, rt: Runtime): Promise<boolean> {
-  if (rt.isInteractive || rt.surfaceObserved) return true
-  try {
-    const surfaces = await $.session.surfaces()
-    if (Array.isArray(surfaces) && surfaces.length > 0) {
-      rt.surfaceObserved = true
-      return true
-    }
-  } catch {
-    // ignore if surfaces() is unavailable in test harness
-  }
-  return false
 }
 
 async function safeGetWorkspacePath($: EngineInterface, fallbackCwd: string): Promise<string> {
@@ -594,8 +572,10 @@ async function applySelection(
     barSearch: '',
     barScrollOffset: 0,
     editingPrompt: false,
+    sessionSkipped: false,
     error: '',
   }))
+  safeInvalidateUi($)
   await update($, memoryAtom, () => initialMemoryState)
   safeInvalidatePromptContext($)
   void refreshBindings($, rt, stamped, gen)
@@ -991,6 +971,117 @@ async function toggleBarPickerAction(
   }
 }
 
+async function askFirstTurnAssociation(
+  $: EngineInterface,
+  rt: Runtime,
+): Promise<{ action: 'continue' } | { action: 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+  const recommended = rt.selection
+  const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+
+  // Expand the full searchable AbovePrompt expert picker right away so the user can either
+  // 1) click Submit immediately to use the recommended expert, or
+  // 2) search/pick another expert in the already-open bar below and click Submit — all in ONE step,
+  //    with ZERO { drop }, ZERO "Prompt blocked by a hook", and ZERO duplicate first message.
+  if (activeTeamId !== '' && !(rt.agentsByTeam[activeTeamId]?.length)) {
+    await loadAgentsForTeam($, rt, activeTeamId, false).catch(() => {})
+  }
+  rt.barPicker = 'agent'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
+  await update($, uiAtom, prev => ({
+    ...prev,
+    activeTeamId: activeTeamId || prev.activeTeamId,
+    barPicker: 'agent' as const,
+    barSearch: '',
+    barScrollOffset: 0,
+    sessionSkipped: false,
+    firstTurnAsking: true,
+  }))
+  safeInvalidateUi($)
+
+  const connectLabel = msg(rt.locale, '关联已选资产并继续', 'Connect selected assets & Continue')
+  const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+  const question = recommended
+    ? msg(
+      rt.locale,
+      `是否关联 Agent Memory 团队资产？（当前默认「${truncate(recommended.agentName, 26)}」，可直接在下方搜索切换专家后再点提交）`,
+      `Connect Agent Memory team assets? (Default: "${truncate(recommended.agentName, 26)}" — search/switch below if needed, then Submit)`,
+    )
+    : msg(
+      rt.locale,
+      '已在下方展开专家搜索列表：请先选择目标专家后再点提交，或选择不关联（普通会话）？',
+      'Searchable expert list opened below: pick your expert then Submit, or skip for a plain session?',
+    )
+
+  let answer: string
+  try {
+    answer = (await $.ui.ask(question, {
+      header: msg(rt.locale, '团队资产', 'Agent Memory'),
+      options: [connectLabel, skipLabel],
+    })).trim()
+  } catch (error) {
+    const errText = errorMessage(error)
+    try {
+      $.ui.log(`agent-memory first-turn ui.ask rejected: ${errText}`, { to: 'debug' })
+    } catch {
+      // ignore if debug logging unavailable
+    }
+    // User explicitly dismissed / cancelled the native dialog (Skip / Esc): proceed as plain chat without dropping.
+    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    // Surface/host does not support $.ui.ask in this state: gracefully fall back to AbovePrompt confirm card.
+    return { action: 'fallback-confirm' }
+  } finally {
+    await update($, uiAtom, prev => (prev.firstTurnAsking ? { ...prev, firstTurnAsking: false } : prev)).catch(() => {})
+    safeInvalidateUi($)
+  }
+
+  if (answer === '' || answer === skipLabel) {
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  if (answer === connectLabel) {
+    rt.barPicker = 'none'
+    rt.barSearch = ''
+    rt.barScrollOffset = 0
+    await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+    safeInvalidateUi($)
+    // Respect if the user clicked "Don't use" in the bar before submitting.
+    if (rt.sessionSkipped) {
+      rt.firstTurnConfirmed = true
+      return { action: 'continue' }
+    }
+    const chosen = rt.selection ?? recommended
+    rt.firstTurnConfirmed = true
+    rt.sessionSkipped = false
+    if (chosen) {
+      rt.selection = chosen
+      const sessionId = await getSessionId($, rt)
+      const now = await $.clock.now()
+      await saveSessionSelection($, sessionId, chosen, now, { updateLastLocal: false })
+    }
+    safeInvalidatePromptContext($)
+    return { action: 'continue' }
+  }
+
+  // Free text typed under "Other": try matching an owned expert directly.
+  const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, answer)[0]
+  if (matched) {
+    await applySelection($, rt, {
+      teamId: matched.teamId,
+      teamName: matched.teamName,
+      agentId: matched.agent.agentId,
+      agentName: matched.agent.name,
+    })
+    safeInvalidatePromptContext($)
+    return { action: 'continue' }
+  }
+  return { action: 'open-picker', search: answer }
+}
+
 async function consumeAndMaybeAutoSend($: EngineInterface, rt: Runtime) {
   const pending = rt.pendingPrompt
   const autoSend = rt.pendingPromptAutoSend
@@ -1028,7 +1119,7 @@ async function consumeAndMaybeAutoSend($: EngineInterface, rt: Runtime) {
       $.ui.toast(
         rt.selection && !rt.sessionSkipped
           ? msg(rt.locale, `已关联「${rt.selection.agentName}」，当前消息含附件，请按回车发送`, `Connected "${rt.selection.agentName}" — message has attachment, press Enter to send`)
-          : msg(rt.locale, '已设为普通对话，当前消息含附件，请按回车发送', 'Plain chat selected — message has attachment, press Enter to send'),
+          : msg(rt.locale, '已设为普通会话，当前消息含附件，请按回车发送', 'Plain session selected — message has attachment, press Enter to send'),
         { timeoutMs: 4500 },
       )
     } catch {
@@ -1054,161 +1145,13 @@ async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
   }))
 }
 
-async function askFirstTurnAssociation(
-  $: EngineInterface,
-  rt: Runtime,
-): Promise<{ action: 'continue' } | { action: 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
-  const recommended = rt.selection
-  const attachLabel = recommended
-    ? msg(
-      rt.locale,
-      `关联「${truncate(recommended.agentName, 26)}」（推荐）`,
-      `Connect "${truncate(recommended.agentName, 26)}" (Recommended)`,
-    )
-    : ''
-  const skipLabel = msg(rt.locale, '不关联（普通对话）', 'Skip (Plain Chat)')
-  const switchLabel = msg(rt.locale, '切换其他专家', 'Switch Team / Expert')
-  const options = recommended ? [attachLabel, skipLabel, switchLabel] : [switchLabel, skipLabel]
-
-  let answer: string
-  try {
-    answer = (await $.ui.ask(
-      msg(rt.locale, '首次会话：是否关联 Agent Memory 团队资产？', 'First turn: connect Agent Memory team assets?'),
-      { header: msg(rt.locale, '团队资产', 'Agent Memory'), options },
-    )).trim()
-  } catch (error) {
-    const errText = errorMessage(error)
-    // User explicitly dismissed / cancelled the native dialog: proceed as plain chat without blocking.
-    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
-      await clearSelectionAction($, rt)
-      return { action: 'continue' }
-    }
-    // Host/test surface does not support $.ui.ask: fall back to the AbovePrompt confirm card.
-    return { action: 'fallback-confirm' }
-  }
-
-  if (recommended && answer === attachLabel) {
-    rt.firstTurnConfirmed = true
-    rt.sessionSkipped = false
-    const sessionId = await getSessionId($, rt)
-    const now = await $.clock.now()
-    await saveSessionSelection($, sessionId, recommended, now, { updateLastLocal: false })
-    safeInvalidatePromptContext($)
-    return { action: 'continue' }
-  }
-
-  if (answer === '' || answer === skipLabel) {
-    await clearSelectionAction($, rt)
-    return { action: 'continue' }
-  }
-
-  const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
-  if (answer === switchLabel) {
-    const sameTeam = filterAgents(
-      { teams: rt.teams, agentsByTeam: rt.agentsByTeam },
-      activeTeamId,
-      '',
-    ).filter(item => item.agent.agentId !== recommended?.agentId)
-
-    const otherTeams: typeof sameTeam = []
-    for (const team of rt.teams) {
-      if (team.teamId === activeTeamId) continue
-      for (const agent of rt.agentsByTeam[team.teamId] ?? []) {
-        if (!agent.owned || agent.agentId === recommended?.agentId) continue
-        otherTeams.push({
-          teamId: team.teamId,
-          teamName: team.name,
-          agent,
-          crossTeam: true,
-          score: 10,
-        })
-      }
-    }
-
-    const candidates = [...sameTeam, ...otherTeams]
-    if (candidates.length === 0) {
-      return { action: 'open-picker' }
-    }
-
-    const quickPicks = candidates.slice(0, 3)
-    const labelToCandidate = new Map<string, typeof quickPicks[number]>()
-    const pickOptions: string[] = []
-    for (const item of quickPicks) {
-      const label = truncate(item.agent.name, 28)
-      if (!labelToCandidate.has(label)) {
-        labelToCandidate.set(label, item)
-        pickOptions.push(label)
-      }
-    }
-    const moreLabel = msg(rt.locale, '在上方搜索全部团队 / 专家', 'Search all teams / experts above')
-    pickOptions.push(moreLabel)
-
-    let pickAnswer: string
-    try {
-      pickAnswer = (await $.ui.ask(
-        msg(
-          rt.locale,
-          '请选择要关联的专家（也可在「其他」直接输入专家名称）？',
-          'Which expert should this session connect to (or type a name under Other)?',
-        ),
-        { header: msg(rt.locale, '选择专家', 'Pick Expert'), options: pickOptions },
-      )).trim()
-    } catch {
-      return { action: 'open-picker' }
-    }
-
-    if (pickAnswer === '' || pickAnswer === moreLabel) {
-      return { action: 'open-picker' }
-    }
-
-    const direct = labelToCandidate.get(pickAnswer)
-    if (direct) {
-      await applySelection($, rt, {
-        teamId: direct.teamId,
-        teamName: direct.teamName,
-        agentId: direct.agent.agentId,
-        agentName: direct.agent.name,
-      })
-      safeInvalidatePromptContext($)
-      return { action: 'continue' }
-    }
-
-    const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, pickAnswer)[0]
-    if (matched) {
-      await applySelection($, rt, {
-        teamId: matched.teamId,
-        teamName: matched.teamName,
-        agentId: matched.agent.agentId,
-        agentName: matched.agent.name,
-      })
-      safeInvalidatePromptContext($)
-      return { action: 'continue' }
-    }
-    return { action: 'open-picker', search: pickAnswer }
-  }
-
-  // Free text typed under "Other" on the first card: try matching an owned expert directly.
-  const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, answer)[0]
-  if (matched) {
-    await applySelection($, rt, {
-      teamId: matched.teamId,
-      teamName: matched.teamName,
-      agentId: matched.agent.agentId,
-      agentName: matched.agent.name,
-    })
-    safeInvalidatePromptContext($)
-    return { action: 'continue' }
-  }
-  return { action: 'open-picker', search: answer }
-}
-
 async function confirmAttachAction($: EngineInterface, rt: Runtime) {
   rt.firstTurnConfirmed = true
   rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.barScrollOffset = 0
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, sessionSkipped: false }))
   if (rt.selection) {
     const sessionId = await getSessionId($, rt)
     const now = await $.clock.now()
@@ -1312,8 +1255,9 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, activeTask: null, bindings: null, borrowedMemories: [] }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, editingPrompt: false }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, editingPrompt: false, sessionSkipped: true }))
   await update($, memoryAtom, () => initialMemoryState)
+  safeInvalidateUi($)
   safeInvalidatePromptContext($)
 }
 
@@ -2016,8 +1960,6 @@ export const register: Register = (on, options) => {
     generation: 0,
     ended: false,
     locale: 'zh',
-    isInteractive: true,
-    surfaceObserved: false,
     currentSessionId: '',
     homeDir: '',
     workspaceKey: '',
@@ -2067,8 +2009,6 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     const gen = ++rt.generation
     rt.ended = false
-    rt.isInteractive = Boolean(e.isInteractive)
-    rt.surfaceObserved = e.surface !== null && e.surface !== undefined
     rt.currentSessionId = await $.session.id()
     const wsPath = await safeGetWorkspacePath($, e.cwd || '')
     const wsInfo = normalizeWorkspacePath(wsPath)
@@ -2174,6 +2114,7 @@ export const register: Register = (on, options) => {
       knownWorkspaces: rt.knownWorkspaces,
       endpointActive: verdict.active,
       endpointReason: verdict.reason,
+      sessionSkipped: rt.sessionSkipped,
       activeTeamId: rt.activeTeamId,
     }))
     await update($, catalogAtom, () => ({
@@ -2275,6 +2216,7 @@ export const register: Register = (on, options) => {
       rt.sessionSkipped = false
       rt.pendingPrompt = ''
       rt.pendingPromptAutoSend = false
+      await update($, uiAtom, prev => ({ ...prev, sessionSkipped: false, firstTurnAsking: false, barPicker: 'none' as const, pendingPrompt: '', pendingPromptAutoSend: false }))
       rt.selection = null
       rt.bindings = null
       rt.lastUserText = ''
@@ -2417,16 +2359,16 @@ export const register: Register = (on, options) => {
 
     const flags = effectiveFlags(rt.config, rt.toggles)
 
-    // First-turn opt-in confirmation: only on brand-new empty interactive sessions.
-    // Resumed/existing sessions with prior messages never prompt again.
+    // First-turn opt-in confirmation: only on brand-new sessions (resumed sessions already have message history).
+    // Calls $.ui.ask directly WITHOUT gating on isInteractive / surface / surfaces() because Claude Desktop
+    // cold-starts Turn 1 with those empty. When $.ui.ask succeeds, Turn 1 continues in-place with ZERO { drop },
+    // ZERO "Prompt blocked by a hook", ZERO duplicate user message, and immediate Turn-1 profile injection.
+    // Falls back to the AbovePrompt confirm/picker card only if the user asks to search all experts or the host rejects $.ui.ask.
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) {
-      const [hasHistory, hasSurface] = await Promise.all([
-        safeHasSessionHistory($),
-        safeHasInteractiveSurface($, rt),
-      ])
-      if (hasHistory || !hasSurface) {
+      const hasHistory = await safeHasSessionHistory($)
+      if (hasHistory) {
         rt.firstTurnConfirmed = true
-        if (hasHistory && rt.selection) {
+        if (rt.selection) {
           const sid = await getSessionId($, rt)
           const now = await $.clock.now()
           await saveSessionSelection($, sid, rt.selection, now, { updateLastLocal: false })
@@ -2457,8 +2399,12 @@ export const register: Register = (on, options) => {
           return {
             drop: msg(
               rt.locale,
-              '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
-              'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
+              outcome.action === 'open-picker'
+                ? '请在输入框上方搜索并选择目标专家（未消耗模型调用）。'
+                : '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
+              outcome.action === 'open-picker'
+                ? 'Search and pick your target expert above (no model tokens spent).'
+                : 'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
             ),
           }
         }
@@ -3042,7 +2988,7 @@ export const register: Register = (on, options) => {
             '- /expert                 打开 Agent Memory 侧栏面板',
             '- /expert list            列出可见团队与本人专家',
             '- /expert use <名/ID>     切换当前专家',
-            '- /expert clear           取消当前会话专家关联（普通对话）',
+            '- /expert clear           取消当前会话专家关联（普通会话）',
             '- /expert sync            刷新专家配置/L3/L2/技能/知识/借入记忆并重注',
             '- /expert create-skill [说明]  将当前会话归档并异步提炼为云端 Skill',
             '- /expert lock / unlock   保存或解除服务端账户级默认配置',
@@ -3164,7 +3110,6 @@ export const register: Register = (on, options) => {
   }).catch((_, e, next) => next(e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    rt.surfaceObserved = true
     if (e.props.hasSurvey || !supportsAbovePrompt(e.surface)) return next(e)
     const [ui, catalog, health, activity, toggles] = await Promise.all([
       read($, uiAtom),
@@ -3174,7 +3119,7 @@ export const register: Register = (on, options) => {
       read($, togglesAtom),
     ])
     const flags = effectiveFlags(rt.config, toggles)
-    if (!flags.showSelectorBar) return next(e)
+    if (!flags.showSelectorBar || ui.sessionSkipped) return next(e)
 
     const liveModel = await safeGetSessionModel($)
     const effectiveModel = liveModel || ui.currentModel

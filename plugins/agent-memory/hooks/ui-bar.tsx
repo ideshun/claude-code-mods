@@ -391,7 +391,7 @@ export function renderAbovePromptBar({
               onPress={() => actions.skipAndSend()}
             >
               <Text size="footnote">
-                {msg(locale, '不关联（普通对话）', 'Skip (Plain Chat)')}
+                {msg(locale, '不关联（普通会话）', 'Skip (Plain Session)')}
               </Text>
             </Button>
           </Box>
@@ -562,7 +562,7 @@ export function renderAbovePromptBar({
                   <Text color="claude" size="caption">{msg(locale, '切回默认', 'Default')}</Text>
                 </Button>
               )}
-              {catalog.selection && (
+              {catalog.selection && !ui.firstTurnAsking && (
                 <Button
                   key="am:bar-clear-agent"
                   plain
