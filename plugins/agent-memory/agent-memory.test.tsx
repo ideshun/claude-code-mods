@@ -1672,3 +1672,82 @@ test('gated skill write/patch and wiki write work when enabled, and Pane Assets/
   expect(layerWithTime).toBeDefined()
   await pane.unmount()
 })
+
+test('resumed session with existing messages never prompts first-turn confirmation, and brand-new session confirms in-place via $.ui.ask without dropping', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  let sid = 'resumed-old-session'
+  let askCalls = 0
+  let queuedAnswers: string[] = []
+  let mockHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [
+    { role: 'user', text: '昨天审查过代码' },
+    { role: 'assistant', text: '已审查完毕' },
+  ]
+
+  on('session.messages', () => ({ value: mockHistory }) as any)
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    askCalls++
+    const q = (e as { questions?: Array<{ question: string }> }).questions?.[0]?.question ?? ''
+    const nextAns = queuedAnswers.shift() ?? ''
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: nextAns } },
+      text: `User has answered your questions: "${q}"="${nextAns}"`,
+    } as any
+  })
+  const h = setupHarness(on, { sessionId: () => sid })
+
+  // 1) Resumed session from yesterday (no stored sessionSelection, but has prior messages):
+  // must NOT trigger first-turn confirmation or drop the prompt.
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const resumed = await $.prompt.submit(userPrompt('再审查一下 当前 git 工作区代码'))
+  expect('drop' in resumed && resumed.drop).toBeFalsy()
+  expect(askCalls).toBe(0)
+  expect(h.submittedPrompts).toEqual(['再审查一下 当前 git 工作区代码'])
+  expect((resumed.context ?? []).join('\n')).toContain('<session_context>')
+
+  // 2) Brand-new empty session: $.ui.ask confirms recommended expert in-place without { drop } or duplicate send.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'fresh-ask-connect'
+  mockHistory = []
+  queuedAnswers = ['关联「MySQL专家」（推荐）']
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const freshConnected = await $.prompt.submit(userPrompt('排查组件渲染性能'))
+  expect(askCalls).toBe(1)
+  expect(freshConnected.drop ?? 's2-ok').toBe('s2-ok')
+  expect(h.submittedPrompts).toHaveLength(2)
+  expect((freshConnected.context ?? []).join('\n')).toContain('MySQL专家')
+
+  // 3) Brand-new empty session: choosing "不关联（普通对话）" sends in-place without memory injection or { drop }.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'fresh-ask-skip'
+  mockHistory = []
+  queuedAnswers = ['不关联（普通对话）']
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const freshSkipped = await $.prompt.submit(userPrompt('随便聊个天气'))
+  expect(freshSkipped.drop ?? 's3-ok').toBe('s3-ok')
+  expect(askCalls).toBe(2)
+  expect(h.submittedPrompts).toHaveLength(3)
+  expect(freshSkipped.context ?? []).toEqual([])
+
+  // 4) Brand-new empty session: choosing "切换其他专家" then picking another expert via 2nd ask binds and sends in-place.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'fresh-ask-switch'
+  mockHistory = []
+  queuedAnswers = ['切换其他专家', 'PG专家']
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+  // Ensure team-db agents are loaded in catalog too (simulating multi-team user)
+  await $.command.run(expertCmd('list'))
+
+  const freshSwitched = await $.prompt.submit(userPrompt('审查慢查询索引'))
+  expect(freshSwitched.drop ?? 's4-ok').toBe('s4-ok')
+  expect(askCalls).toBe(4)
+  expect(h.submittedPrompts).toHaveLength(4)
+  expect((freshSwitched.context ?? []).join('\n')).toContain('PG专家')
+})

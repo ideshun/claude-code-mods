@@ -73,7 +73,7 @@ import {
   resolveLocale,
 } from './config'
 import type { AgentMemoryConfig } from './config'
-import { msg } from './i18n'
+import { msg, truncate } from './i18n'
 import {
   buildDynamicRecallContext,
   cleanWriteBackText,
@@ -137,6 +137,7 @@ type Runtime = {
   generation: number
   ended: boolean
   locale: 'zh' | 'en'
+  isInteractive: boolean
   currentSessionId: string
   workspaceKey: string
   projectName: string
@@ -194,6 +195,15 @@ async function safeGetSessionModel($: EngineInterface): Promise<string> {
     return typeof model === 'string' ? model.trim() : ''
   } catch {
     return ''
+  }
+}
+
+async function safeHasSessionHistory($: EngineInterface): Promise<boolean> {
+  try {
+    const messages = await $.session.messages()
+    return Array.isArray(messages) && messages.length > 0
+  } catch {
+    return false
   }
 }
 
@@ -947,6 +957,154 @@ async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
   }))
 }
 
+async function askFirstTurnAssociation(
+  $: EngineInterface,
+  rt: Runtime,
+): Promise<{ action: 'continue' } | { action: 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+  const recommended = rt.selection
+  const attachLabel = recommended
+    ? msg(
+      rt.locale,
+      `关联「${truncate(recommended.agentName, 26)}」（推荐）`,
+      `Connect "${truncate(recommended.agentName, 26)}" (Recommended)`,
+    )
+    : ''
+  const skipLabel = msg(rt.locale, '不关联（普通对话）', 'Skip (Plain Chat)')
+  const switchLabel = msg(rt.locale, '切换其他专家', 'Switch Team / Expert')
+  const options = recommended ? [attachLabel, skipLabel, switchLabel] : [switchLabel, skipLabel]
+
+  let answer: string
+  try {
+    answer = (await $.ui.ask(
+      msg(rt.locale, '首次会话：是否关联 Agent Memory 团队资产？', 'First turn: connect Agent Memory team assets?'),
+      { header: msg(rt.locale, '团队资产', 'Agent Memory'), options },
+    )).trim()
+  } catch (error) {
+    const errText = errorMessage(error)
+    // User explicitly dismissed / clicked Skip on the native card: proceed as plain chat without blocking.
+    if (/dismiss|cancel|skip|abort|escap/i.test(errText)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    // Host/test surface does not support $.ui.ask: fall back to the AbovePrompt confirm card.
+    return { action: 'fallback-confirm' }
+  }
+
+  if (recommended && answer === attachLabel) {
+    rt.firstTurnConfirmed = true
+    rt.sessionSkipped = false
+    const sessionId = await getSessionId($, rt)
+    const now = await $.clock.now()
+    await saveSessionSelection($, sessionId, recommended, now, { updateLastLocal: false })
+    safeInvalidatePromptContext($)
+    return { action: 'continue' }
+  }
+
+  if (answer === '' || answer === skipLabel) {
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+  if (answer === switchLabel) {
+    const sameTeam = filterAgents(
+      { teams: rt.teams, agentsByTeam: rt.agentsByTeam },
+      activeTeamId,
+      '',
+    ).filter(item => item.agent.agentId !== recommended?.agentId)
+
+    const otherTeams: typeof sameTeam = []
+    for (const team of rt.teams) {
+      if (team.teamId === activeTeamId) continue
+      for (const agent of rt.agentsByTeam[team.teamId] ?? []) {
+        if (!agent.owned || agent.agentId === recommended?.agentId) continue
+        otherTeams.push({
+          teamId: team.teamId,
+          teamName: team.name,
+          agent,
+          crossTeam: true,
+          score: 10,
+        })
+      }
+    }
+
+    const candidates = [...sameTeam, ...otherTeams]
+    if (candidates.length === 0) {
+      return { action: 'open-picker' }
+    }
+
+    const quickPicks = candidates.slice(0, 3)
+    const labelToCandidate = new Map<string, typeof quickPicks[number]>()
+    const pickOptions: string[] = []
+    for (const item of quickPicks) {
+      const label = truncate(item.agent.name, 28)
+      if (!labelToCandidate.has(label)) {
+        labelToCandidate.set(label, item)
+        pickOptions.push(label)
+      }
+    }
+    const moreLabel = msg(rt.locale, '在上方搜索全部团队 / 专家', 'Search all teams / experts above')
+    pickOptions.push(moreLabel)
+
+    let pickAnswer: string
+    try {
+      pickAnswer = (await $.ui.ask(
+        msg(
+          rt.locale,
+          '请选择要关联的专家（也可在「其他」直接输入专家名称）？',
+          'Which expert should this session connect to (or type a name under Other)?',
+        ),
+        { header: msg(rt.locale, '选择专家', 'Pick Expert'), options: pickOptions },
+      )).trim()
+    } catch {
+      return { action: 'open-picker' }
+    }
+
+    if (pickAnswer === '' || pickAnswer === moreLabel) {
+      return { action: 'open-picker' }
+    }
+
+    const direct = labelToCandidate.get(pickAnswer)
+    if (direct) {
+      await applySelection($, rt, {
+        teamId: direct.teamId,
+        teamName: direct.teamName,
+        agentId: direct.agent.agentId,
+        agentName: direct.agent.name,
+      })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
+    }
+
+    const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, pickAnswer)[0]
+    if (matched) {
+      await applySelection($, rt, {
+        teamId: matched.teamId,
+        teamName: matched.teamName,
+        agentId: matched.agent.agentId,
+        agentName: matched.agent.name,
+      })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
+    }
+    return { action: 'open-picker', search: pickAnswer }
+  }
+
+  // Free text typed under "Other" on the first card: try matching an owned expert directly.
+  const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, answer)[0]
+  if (matched) {
+    await applySelection($, rt, {
+      teamId: matched.teamId,
+      teamName: matched.teamName,
+      agentId: matched.agent.agentId,
+      agentName: matched.agent.name,
+    })
+    safeInvalidatePromptContext($)
+    return { action: 'continue' }
+  }
+  return { action: 'open-picker', search: answer }
+}
+
 async function confirmAttachAction($: EngineInterface, rt: Runtime) {
   rt.firstTurnConfirmed = true
   rt.sessionSkipped = false
@@ -1689,6 +1847,7 @@ export const register: Register = (on, options) => {
     generation: 0,
     ended: false,
     locale: 'zh',
+    isInteractive: true,
     currentSessionId: '',
     workspaceKey: '',
     projectName: '',
@@ -1734,6 +1893,7 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     const gen = ++rt.generation
     rt.ended = false
+    rt.isInteractive = Boolean(e.isInteractive)
     rt.currentSessionId = await $.session.id()
     const wsPath = await safeGetWorkspacePath($, e.cwd || '')
     const wsInfo = normalizeWorkspacePath(wsPath)
@@ -1763,7 +1923,7 @@ export const register: Register = (on, options) => {
     rt.borrowedMemories = []
     rt.syncInFlight = null
 
-    const [lcAll, lcMessages, lang, baseUrlRaw, currentModel, modelLabels, persisted] = await Promise.all([
+    const [lcAll, lcMessages, lang, baseUrlRaw, currentModel, modelLabels, persisted, hasHistory] = await Promise.all([
       $.env.get('LC_ALL'),
       $.env.get('LC_MESSAGES'),
       $.env.get('LANG'),
@@ -1771,6 +1931,7 @@ export const register: Register = (on, options) => {
       safeGetSessionModel($),
       safeReadModelLabels($),
       loadPersistedState($, rt.currentSessionId, rt.workspaceKey),
+      safeHasSessionHistory($),
     ])
     if (gen !== rt.generation || rt.ended) return result
 
@@ -1809,7 +1970,7 @@ export const register: Register = (on, options) => {
       (!persisted.isCleared && flags.projectAutoMatch ? persisted.workspaceSelection : null) ??
       (!persisted.isCleared && !flags.useServerDefault ? persisted.lastSelection : null)
 
-    if (persisted.sessionSelection || persisted.isCleared) {
+    if (persisted.sessionSelection || persisted.isCleared || hasHistory) {
       rt.firstTurnConfirmed = true
     }
     rt.sessionSkipped = persisted.isCleared && !persisted.sessionSelection
@@ -1924,7 +2085,7 @@ export const register: Register = (on, options) => {
       rt.generation++
       rt.ended = false
       rt.currentSessionId = nextSessionId
-      rt.firstTurnConfirmed = false
+      rt.firstTurnConfirmed = await safeHasSessionHistory($)
       rt.sessionSkipped = false
       rt.pendingPrompt = ''
       rt.pendingPromptAutoSend = false
@@ -2070,30 +2231,48 @@ export const register: Register = (on, options) => {
 
     const flags = effectiveFlags(rt.config, rt.toggles)
 
-    // First-turn opt-in confirmation: ask whether to connect team assets (recommended expert / switch / skip) at 0 token cost.
+    // First-turn opt-in confirmation: only on brand-new empty interactive sessions.
+    // Resumed/existing sessions with prior messages never prompt again.
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) {
-      await ensureSelection($, rt)
-      const autoSend = canAutoResendPrompt(e.text, Boolean(e.attachments && e.attachments.length > 0))
-      rt.firstTurnConfirmed = true
-      rt.pendingPrompt = e.text
-      rt.pendingPromptAutoSend = autoSend
-      rt.barPicker = 'confirm'
-      rt.barSearch = ''
-      await update($, uiAtom, prev => ({
-        ...prev,
-        barPicker: 'confirm' as const,
-        barSearch: '',
-        pendingPrompt: e.text,
-        pendingPromptAutoSend: autoSend,
-      }))
-      safeInvalidateUi($)
-      await safeFillPrompt($, e.text)
-      return {
-        drop: msg(
-          rt.locale,
-          '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
-          'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
-        ),
+      const hasHistory = await safeHasSessionHistory($)
+      if (hasHistory || !rt.isInteractive) {
+        rt.firstTurnConfirmed = true
+        if (hasHistory && rt.selection) {
+          const sid = await getSessionId($, rt)
+          const now = await $.clock.now()
+          await saveSessionSelection($, sid, rt.selection, now, { updateLastLocal: false })
+        }
+      } else {
+        await ensureSelection($, rt)
+        const outcome = await askFirstTurnAssociation($, rt)
+        if (outcome.action === 'fallback-confirm' || outcome.action === 'open-picker') {
+          const autoSend = canAutoResendPrompt(e.text, Boolean(e.attachments && e.attachments.length > 0))
+          const nextPicker: AgentMemoryBarPicker = outcome.action === 'open-picker' ? 'agent' : 'confirm'
+          const nextSearch = outcome.action === 'open-picker' ? (outcome.search ?? '') : ''
+          rt.firstTurnConfirmed = true
+          rt.pendingPrompt = e.text
+          rt.pendingPromptAutoSend = autoSend
+          rt.barPicker = nextPicker
+          rt.barSearch = nextSearch
+          rt.barScrollOffset = 0
+          await update($, uiAtom, prev => ({
+            ...prev,
+            barPicker: nextPicker,
+            barSearch: nextSearch,
+            barScrollOffset: 0,
+            pendingPrompt: e.text,
+            pendingPromptAutoSend: autoSend,
+          }))
+          safeInvalidateUi($)
+          await safeFillPrompt($, e.text)
+          return {
+            drop: msg(
+              rt.locale,
+              '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
+              'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
+            ),
+          }
+        }
       }
     }
 
@@ -2120,6 +2299,10 @@ export const register: Register = (on, options) => {
     if (!selection) return next(e)
 
     const sessionId = await getSessionId($, rt)
+    if (rt.submittedTurns === 1) {
+      const now = await $.clock.now()
+      await saveSessionSelection($, sessionId, selection, now, { updateLastLocal: false })
+    }
     const dedupeKey = `${sessionId}:${selection.agentId}:${query}`
     if (rt.lastInjectionKey === dedupeKey) return next(e)
 
