@@ -50,44 +50,107 @@
 claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 ```
 
-## 配置项
+## 设置与配置项说明
 
-打开 Claude Code 插件设置（`/plugin` 或桌面端 **Plugins → Agent memory → Settings**）：
+### 如何配置
 
-| 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `hubUrl` | `""` | Memory Panel / Hub 地址，如 `http://127.0.0.1:8125`（留空则插件静默待机） |
-| `instanceId` | `"default"` | 实例 ID，通过请求头 `X-Tdai-Service-Id` 发送 |
-| `userKey` | `""` | 业务用户密钥（`sk-mem-...`，存入安全存储），通过 `X-Tdai-User-Key` 发送 |
-| `kernelUrl` | `""` | 可选 MemoryCore Kernel 地址（留空默认按 Hub 主机 + `:8420` 推断） |
-| `defaultAgentId` | `""` | 无服务端默认专家时的本地兜底专家 ID |
-| `useServerDefault` | `true` | 新会话自动同步 Agent Memory 服务端默认专家（项目目录命中时优先目录匹配） |
-| `projectAutoMatch` | `true` | 按工作区目录记住上次手动选择的专家，首次进入自动按目录名匹配专家 |
-| `pickOnFirstTurn` | `true` | 全新空白会话发首条消息时就地确认是否关联团队资产（0 Token 消耗） |
-| `autoSelectExpert` | `true` | 无服务端默认与本地记录时自动选入首个本人名下专家 |
-| `injectMemory` | `true` | 每轮无感召回并注入记忆与专家上下文 |
-| `layers` | `"L3,L2,L1"` | 启用的记忆层级（`L3/L2` 进系统提示，`L1` 每轮动态召回） |
-| `topK` | `"4"` | 每层最大召回条数（`1–10`） |
-| `skillIndex` | `true` | 注入专家绑定的云端技能目录 |
-| `knowledgeIndex` | `true` | 预注入专家绑定的 Wiki 与 Code-Graph 静态目录摘要 |
-| `includeBorrowedMemories` | `true` | 召回时合并最多 2 个借用的团队共享记忆（只读） |
-| `enableTools` | `true` | 注册 13 个知识 / 记忆 / 技能工具 |
-| `respectBindings` | `true` | 严格限制工具仅访问 Hub 中绑定给当前专家的资产 |
-| `writeMemory` | `true` | 每轮完成后异步写回 L0 对话记忆（`chat-memory/import`） |
-| `writeMinChars` | `"5"` | 触发 L0 写回的最小用户消息字数（`0` 表示不限制） |
-| `writeAssistant` | `true` | L0 写回时一并保存助手最终回复 |
-| `skillLearning` | `false` | 将本轮对话及工具调用轨迹归档至 `/v3/skill/conversation/add` |
-| `allowSkillWrite` | `false` | 允许模型调用 `am_skill_create` / `am_skill_patch` / `am_skill_files_write` |
-| `allowWikiWrite` | `false` | 允许模型调用 `am_wiki_write` 向绑定 Wiki 写入 Markdown 文档 |
-| `assetReflection` | `false` | 资产自评反思模式：注入 `<asset_reflection>` 要求回复末简述命中的有效资产 |
-| `showSelectorBar` | `true` | 在输入框正上方显示团队与专家选择栏 |
-| `ignoreModelPatterns` | `""` | 黑名单模型 ID 或标签关键词（逗号分隔），命中时自动隐藏卡片并暂停注入 |
-| `requireMatchingBaseUrl` | `false` | 直连模式可选域名校验：非本机代理下要求 `ANTHROPIC_BASE_URL` 与 Hub 同域 |
-| `language` | `"Auto"` | 界面语言：`Auto`、`中文` 或 `English` |
-| `timeoutMs` | `"5000"` | 单次请求超时毫秒数（`1000–8000`） |
-| `refreshMs` | `"10000"` | 团队与专家列表缓存时长毫秒数（`5000–600000`） |
+1. **Claude Desktop 桌面端**：进入 **Plugins → Agent memory → Settings**，填写 `Memory Hub URL`、`Instance ID` 和 `User Key`，点击 **Save** 保存。
+2. **Terminal CLI 终端**：在会话内执行 `/plugin`，选择 `agent-memory@claude-code-mods` 进行设置。
+3. **手动编辑 `~/.claude/settings.json`（非敏感项）**：可在 `pluginConfigs["agent-memory@claude-code-mods"].options` 中配置非敏感选项；`userKey` 标记为 `sensitive: true`，建议始终在插件设置界面填写以存入系统安全存储。
 
-> 仅可选择当前 `userKey` 名下（`owner_user_id` 匹配）的专家，非本人专家会自动隐藏。
+```json
+{
+  "pluginConfigs": {
+    "agent-memory@claude-code-mods": {
+      "options": {
+        "hubUrl": "http://127.0.0.1:8125",
+        "instanceId": "default",
+        "useServerDefault": true,
+        "projectAutoMatch": true,
+        "pickOnFirstTurn": true,
+        "layers": "L3,L2,L1",
+        "topK": "4",
+        "writeMemory": true,
+        "writeMinChars": "5",
+        "language": "中文"
+      }
+    }
+  }
+}
+```
+
+> **最小必填项**：只需填写 `hubUrl` 和 `userKey` 即可启用插件；任一留空时插件静默待机，不发起任何网络请求。
+>
+> **静态设置 vs. 运行时开关**：在桌面端 Settings 修改并保存的选项会在新建会话（或宿主触发配置热重载）时生效；下表标注 **支持面板即时切换** 的 13 个开关，也可在右侧面板「诊断与开关」Tab 中实时开关，无需重启会话且会自动持久化。
+
+### 1. 连接与认证
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `hubUrl` | Memory Hub URL | string（URL） | `""` | **必填。** Agent Memory Panel / Hub 基础地址（如 `http://127.0.0.1:8125`）。支持直接粘贴带 `#/team/...` 路由的浏览器地址，会自动清洗 hash 与末尾斜杠。 |
+| `instanceId` | Instance ID | string | `"default"` | 实例 ID，通过请求头 `X-Tdai-Service-Id` 传递。 |
+| `userKey` | User Key | sensitive string | `""` | **必填。** 业务用户密钥（`sk-mem-...`），存入安全存储并通过 `X-Tdai-User-Key` 传递；绝不会发送给 Knowledge 服务。 |
+| `kernelUrl` | Kernel API URL | string（URL） | `""` | 可选 MemoryCore Kernel 地址（如 `http://127.0.0.1:8420`）。留空时默认按 `hubUrl` 主机名 + `:8420` 自动推断；Knowledge 服务（`:8424`）由 Hub 自动发现。 |
+
+### 2. 专家选择与会话行为
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `defaultAgentId` | Default Agent ID | string | `""` | 可选本地兜底专家 ID，仅在服务端未设置默认专家时生效。 |
+| `useServerDefault` | Use Agent Memory default expert | boolean *（支持面板即时切换）* | `true` | 开启时，新建会话优先同步 Agent Memory 服务端默认专家（`user-session-default/get`，若项目目录已命中则优先目录匹配）；关闭时优先沿用本地上次手动选择的专家，未选过再回退到服务端默认。 |
+| `projectAutoMatch` | Auto-bind & match expert per project directory | boolean *（支持面板即时切换）* | `true` | 按工作区目录记住上次手动选择的专家；首次进入某项目目录时，自动用目录名匹配本人名下专家的名称与简介，未命中再回退到默认专家。 |
+| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *（支持面板即时切换）* | `true` | 在**全新空白会话**发送首条消息时，通过原生 `$.ui.ask` 就地询问（0 Token 消耗；宿主不支持时回退到上方确认条）：关联推荐专家、切换其他专家或不关联（普通对话）。已有历史消息的恢复会话自动跳过。 |
+| `autoSelectExpert` | Auto-select fallback expert | boolean | `true` | 当无服务端默认、无项目匹配且无本地历史记录时，自动选入首个本人名下可用专家。 |
+
+> **新会话默认专家优先级**：
+> 1. 当前会话已保存绑定（恢复历史会话）→
+> 2. 项目目录记忆选择 / 目录名自动匹配（开启 `projectAutoMatch` 时）→
+> 3. 服务端默认专家（`useServerDefault = true`）或本地上次选择（`useServerDefault = false`，未选过则回退服务端默认）→
+> 4. `defaultAgentId` →
+> 5. 首个本人名下可用专家（开启 `autoSelectExpert` 时）。
+>
+> 仅可选择属于当前 `userKey` 名下（`owner_user_id` 匹配）的专家，非本人专家会自动隐藏。
+
+### 3. 记忆召回与上下文注入
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `injectMemory` | Inject recalled memories | boolean *（支持面板即时切换）* | `true` | 记忆与专家上下文注入总开关；关闭后不再向模型注入人设、记忆与资产目录。 |
+| `layers` | Pre-injected layers | string（`L0,L1,L2,L3`） | `"L3,L2,L1"` | 启用的记忆层级（逗号或空格分隔）。`L3`（核心人设）与 `L2`（场景索引）注入系统上下文，`L1`（及可选 `L0`）在每轮按问题动态召回。 |
+| `topK` | Max memories per layer | 整数字符串（`1–10`） | `"4"` | 每层最大召回条数（超出范围会自动限制在 `1–10`）。 |
+| `skillIndex` | Inject bound skill catalogue | boolean | `true` | 随记忆一并注入专家绑定的云端技能目录（`<agent-memory-skills>`）。 |
+| `knowledgeIndex` | Pre-inject Wiki & Code-Graph catalogue | boolean *（支持面板即时切换）* | `true` | 在系统上下文中预注入专家绑定的 Wiki 与 Code-Graph 静态目录摘要（`<knowledge_tools>`）。 |
+| `includeBorrowedMemories` | Include borrowed shared memories | boolean *（支持面板即时切换）* | `true` | 在 `L3/L2/L1` 召回时，合并最多 2 个借用的团队共享记忆（只读，输出于 `<borrowed_memory>`）。 |
+
+### 4. 资产工具与安全写门控
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `enableTools` | Register asset tools | boolean | `true` | 是否注册 13 个内置知识 / 记忆 / 技能工具（`am_*`）；修改后需新开会话生效。 |
+| `respectBindings` | Respect Hub asset bindings | boolean | `true` | 严格限制 Wiki、Code-Graph 与 Skill 工具仅可访问 Hub 中绑定给当前专家的资产。 |
+| `allowSkillWrite` | Allow model to create/patch cloud skills | boolean *（支持面板即时切换）* | `false` | 高风险写门控，默认关闭；开启后允许模型调用 `am_skill_create`、`am_skill_patch`、`am_skill_files_write`。 |
+| `allowWikiWrite` | Allow model to write team Wiki docs | boolean *（支持面板即时切换）* | `false` | 高风险写门控，默认关闭；开启后允许模型调用 `am_wiki_write` 向绑定团队 Wiki 写入并入库 Markdown。 |
+| `assetReflection` | Asset reflection mode (evaluation) | boolean *（支持面板即时切换）* | `false` | 资产自评反思模式：注入 `<asset_reflection>` 要求模型在回复末尾简述命中的有效云端资产；也可用 `/expert reflect on|off` 切换。 |
+
+### 5. 记忆写回与技能学习
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `writeMemory` | Write turns back to memory | boolean *（支持面板即时切换）* | `true` | 每轮完成后异步将对话写回当前专家的 `L0` 记忆（`chat-memory/import`）。 |
+| `writeMinChars` | Write-back minimum characters | 整数字符串（`0–500`） | `"5"` | 触发 `L0` 写回的用户消息最小字数阈值（过滤 `hi`、`好的` 等短寒暄）；设为 `"0"` 表示不限制长度。 |
+| `writeAssistant` | Include assistant reply in write-back | boolean | `true` | `L0` 写回时同时保存助手最终回复，与用户提问配对存储。 |
+| `skillLearning` | Enable skill learning | boolean *（支持面板即时切换）* | `false` | 每轮完成后按会话串行归档用户提问、工具调用/结果与助手回复至 `/v3/skill/conversation/add`，用于云端技能抽取。 |
+
+### 6. 界面、模型过滤与性能
+
+| 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `showSelectorBar` | Show selector bar above prompt | boolean *（支持面板即时切换）* | `true` | 是否在输入框正上方展示团队 / 专家选择栏（`AbovePrompt`）。 |
+| `ignoreModelPatterns` | Ignored models (blacklist) | string（`,` / `;` / 换行分隔） | `""` | 模型黑名单（支持模型 ID、前缀如 `deepseek/`、`auto/` 或标签关键词）。留空默认对所有模型生效；也可通过 `/expert ignore` 按单个模型快速屏蔽。 |
+| `requireMatchingBaseUrl` | Require ANTHROPIC_BASE_URL domain match (direct mode) | boolean *（支持面板即时切换）* | `false` | 可选直连域名校验：当 `ANTHROPIC_BASE_URL` 为非本机地址且域名与 `hubUrl` 不一致时自动隐藏插件；经本机网关（`127.0.0.1` / `localhost`）代理时自动回退到黑名单策略。 |
+| `language` | Language | `"Auto"` \| `"中文"` \| `"English"` | `"Auto"` | 顶栏、侧边面板与命令输出语言。`Auto` 读取 `LC_ALL` / `LC_MESSAGES` / `LANG`（macOS 桌面端未带 `zh` 环境变量时默认英文，可手动固定为 `中文`）。 |
+| `timeoutMs` | Request timeout (ms) | 整数字符串（`1000–8000`） | `"5000"` | 单次 HTTP 请求超时毫秒数（上限钳制为 `8000`，确保严格低于 Claude Code 的 10 秒钩子预算）。 |
+| `refreshMs` | List cache TTL (ms) | 整数字符串（`5000–600000`） | `"10000"` | 团队与专家列表的内存缓存时长毫秒数（`5000–600000`）；点顶栏「刷新」或执行 `/expert sync` 可立即强制刷新。 |
 
 ## 13 个内置资产工具
 

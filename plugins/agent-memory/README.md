@@ -52,44 +52,107 @@ For local development:
 claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 ```
 
-## Configure
+## Settings & Configuration
 
-Open Claude Code plugin settings (`/plugin` or Desktop **Plugins → Agent memory → Settings**):
+### How to Configure
 
-| Option | Default | Description |
-| --- | --- | --- |
-| `hubUrl` | `""` | Memory Panel / Hub URL, e.g. `http://127.0.0.1:8125` (leave empty to stay idle) |
-| `instanceId` | `"default"` | Instance ID sent as `X-Tdai-Service-Id` |
-| `userKey` | `""` | User key (`sk-mem-...`) sent as `X-Tdai-User-Key` (stored securely) |
-| `kernelUrl` | `""` | Optional MemoryCore kernel URL (defaults to Hub host on `:8420`) |
-| `defaultAgentId` | `""` | Optional fallback default expert ID when no server default is set |
-| `useServerDefault` | `true` | Auto-switch new sessions to server default Team/Agent (unless matched by project directory) |
-| `projectAutoMatch` | `true` | Remember manual expert choice per workspace directory and auto-match directory name on first visit |
-| `pickOnFirstTurn` | `true` | Confirm team assets in-place on brand-new sessions before sending Turn 1 (0 tokens spent) |
-| `autoSelectExpert` | `true` | Auto-pick first owned expert when neither server default nor local choice exists |
-| `injectMemory` | `true` | Recall memories & inject invisibly before each turn |
-| `layers` | `"L3,L2,L1"` | Enabled memory layers (`L3`/`L2` in system prompt, `L1` dynamic recall per turn) |
-| `topK` | `"4"` | Max memories recalled per layer (`1–10`) |
-| `skillIndex` | `true` | Inject bound cloud skill catalogue alongside memories |
-| `knowledgeIndex` | `true` | Pre-inject bound Wiki & Code-Graph catalogue summary in system context |
-| `includeBorrowedMemories` | `true` | Merge up to 2 borrowed team shared `chat_memory` assets (read-only) during recall |
-| `enableTools` | `true` | Register the 13 knowledge / memory / skill tools |
-| `respectBindings` | `true` | Restrict wiki, code-graph, and skill tools to Hub-bound assets |
-| `writeMemory` | `true` | Import completed turns back into L0 memory via `chat-memory/import` |
-| `writeMinChars` | `"5"` | Minimum user prompt length for L0 write-back (`0` = unlimited) |
-| `writeAssistant` | `true` | Pair assistant reply with user prompt during L0 write-back |
-| `skillLearning` | `false` | Archive completed turns (with tool traces) to `/v3/skill/conversation/add` |
-| `allowSkillWrite` | `false` | Gate for `am_skill_create`, `am_skill_patch`, and `am_skill_files_write` |
-| `allowWikiWrite` | `false` | Gate for `am_wiki_write` (write & ingest Markdown into bound team Wikis) |
-| `assetReflection` | `false` | Append `<asset_reflection>` evaluation guidance to report helpful cloud assets |
-| `showSelectorBar` | `true` | Display inline team & expert selector bar above the prompt |
-| `ignoreModelPatterns` | `""` | Comma-separated model IDs or label keywords where the plugin hides & stays inactive |
-| `requireMatchingBaseUrl` | `false` | Optional strict direct-mode host check against `ANTHROPIC_BASE_URL` |
-| `language` | `"Auto"` | UI language: `Auto`, `中文`, or `English` |
-| `timeoutMs` | `"5000"` | Per-request timeout in ms (`1000–8000`) |
-| `refreshMs` | `"10000"` | Team & expert list cache TTL in ms (`5000–600000`) |
+1. **Claude Desktop**: Open **Plugins → Agent memory → Settings**, fill in `Memory Hub URL`, `Instance ID`, and `User Key`, then click **Save**.
+2. **Terminal CLI**: Run `/plugin`, select `agent-memory@claude-code-mods`, and configure options.
+3. **Manual `~/.claude/settings.json` (non-sensitive options)**: You can configure non-sensitive options under `pluginConfigs["agent-memory@claude-code-mods"].options`. Keep `userKey` in the Settings UI (marked `sensitive: true`, saved in secure storage).
 
+```json
+{
+  "pluginConfigs": {
+    "agent-memory@claude-code-mods": {
+      "options": {
+        "hubUrl": "http://127.0.0.1:8125",
+        "instanceId": "default",
+        "useServerDefault": true,
+        "projectAutoMatch": true,
+        "pickOnFirstTurn": true,
+        "layers": "L3,L2,L1",
+        "topK": "4",
+        "writeMemory": true,
+        "writeMinChars": "5",
+        "language": "Auto"
+      }
+    }
+  }
+}
+```
+
+> **Minimum required**: Only `hubUrl` and `userKey` are required to activate the plugin. Leaving either empty keeps the plugin idle.
+>
+> **Settings vs. Runtime Toggles**: Changes saved in Claude Desktop's **Settings** screen apply to new sessions (and on live plugin reload). The 13 items marked **Live toggle** below can also be switched on the fly inside the side Panel's **Diagnostics & Settings** tab without restarting.
+
+### 1. Connection & Authentication
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `hubUrl` | Memory Hub URL | string (URL) | `""` | **Required.** Agent Memory Panel / Hub base URL (e.g. `http://127.0.0.1:8125`). Browser hash routes (`/#/team/...`) and trailing slashes are stripped automatically. |
+| `instanceId` | Instance ID | string | `"default"` | Instance identifier sent via `X-Tdai-Service-Id` header. |
+| `userKey` | User Key | sensitive string | `""` | **Required.** Business user key (`sk-mem-...`), stored in secure storage and sent via `X-Tdai-User-Key`. Never sent to the Knowledge service. |
+| `kernelUrl` | Kernel API URL | string (URL) | `""` | Optional MemoryCore kernel URL (e.g. `http://127.0.0.1:8420`). When empty, automatically inferred from `hubUrl` hostname on port `:8420`. Knowledge service URL (`:8424`) is auto-discovered from Hub. |
+
+### 2. Expert Selection & Session Flow
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `defaultAgentId` | Default Agent ID | string | `""` | Optional fallback expert ID when no server default is configured. |
+| `useServerDefault` | Use Agent Memory default expert | boolean *(Live toggle)* | `true` | When `true`, new sessions automatically switch to the server-configured default Team/Agent (`user-session-default/get`), unless overridden by project directory match. When `false`, prefers the last locally selected expert and falls back to server default. |
+| `projectAutoMatch` | Auto-bind & match expert per project directory | boolean *(Live toggle)* | `true` | Remembers the last manually chosen expert per workspace folder; on first visit to a directory, matches the folder name against your owned experts' names and descriptions before falling back to the default expert. |
+| `pickOnFirstTurn` | Confirm team assets on first turn | boolean *(Live toggle)* | `true` | On a **brand-new empty session**, asks in-place via native `$.ui.ask` (0 tokens spent; falls back to an inline bar card if unsupported) whether to connect the recommended expert, switch expert, or skip for plain chat. Resumed sessions with prior messages skip automatically. |
+| `autoSelectExpert` | Auto-select fallback expert | boolean | `true` | Automatically picks your first available owned expert when neither a server default, project match, nor local choice exists. |
+
+> **Expert resolution order on a new session**:
+> 1. Existing session binding (resumed session) →
+> 2. Project directory remembered pick / folder name auto-match (if `projectAutoMatch = true`) →
+> 3. Server default (`useServerDefault = true`) or last local pick (`useServerDefault = false`, falling back to server default) →
+> 4. `defaultAgentId` →
+> 5. First owned expert (if `autoSelectExpert = true`).
+>
 > Only experts owned by your `userKey` (`owner_user_id` match) are selectable; non-owned experts are hidden automatically.
+
+### 3. Memory Recall & Context Injection
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `injectMemory` | Inject recalled memories | boolean *(Live toggle)* | `true` | Master switch for recalling and invisibly injecting expert persona, memories, and asset catalogues before each turn. |
+| `layers` | Pre-injected layers | string (`L0,L1,L2,L3`) | `"L3,L2,L1"` | Comma- or space-separated memory layers to enable. `L3` (core persona) and `L2` (scene index) are injected into system context; `L1` (and optional `L0`) are dynamically recalled per turn. |
+| `topK` | Max memories per layer | integer string (`1–10`) | `"4"` | Maximum number of memory items recalled per layer (clamped to `1–10`). |
+| `skillIndex` | Inject bound skill catalogue | boolean | `true` | Includes the expert's bound cloud skill catalogue (`<agent-memory-skills>`) alongside recalled memories. |
+| `knowledgeIndex` | Pre-inject Wiki & Code-Graph catalogue | boolean *(Live toggle)* | `true` | Includes a compact summary (`<knowledge_tools>`) of the expert's bound Wiki & Code-Graph resources in system context. |
+| `includeBorrowedMemories` | Include borrowed shared memories | boolean *(Live toggle)* | `true` | Merges up to 2 read-only borrowed team shared `chat_memory` assets (`<borrowed_memory>`) during `L3/L2/L1` recall. |
+
+### 4. Asset Tools & Write Gates
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `enableTools` | Register asset tools | boolean | `true` | Registers the 13 built-in knowledge, memory, and skill tools (`am_*`). Requires a new session to take effect. |
+| `respectBindings` | Respect Hub asset bindings | boolean | `true` | Restricts Wiki, Code-Graph, and Skill tools strictly to assets bound to the selected expert in Agent Memory Hub. |
+| `allowSkillWrite` | Allow model to create/patch cloud skills | boolean *(Live toggle)* | `false` | Safety gate enabling `am_skill_create`, `am_skill_patch`, and `am_skill_files_write`. Disabled by default. |
+| `allowWikiWrite` | Allow model to write team Wiki docs | boolean *(Live toggle)* | `false` | Safety gate enabling `am_wiki_write` to write and ingest Markdown docs into bound team Wikis. Disabled by default. |
+| `assetReflection` | Asset reflection mode (evaluation) | boolean *(Live toggle)* | `false` | Appends `<asset_reflection>` guidance asking the model to briefly report which cloud memory/skill/wiki assets helped at the end of its reply. Also toggleable via `/expert reflect on|off`. |
+
+### 5. Memory Write-Back & Skill Learning
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `writeMemory` | Write turns back to memory | boolean *(Live toggle)* | `true` | Asynchronously imports completed turns back into the selected expert's `L0` memory via `chat-memory/import`. |
+| `writeMinChars` | Write-back minimum characters | integer string (`0–500`) | `"5"` | Minimum user prompt character length required to trigger `L0` write-back (filters out trivial greetings like `hi`/`ok`). Set to `"0"` for no length limit. |
+| `writeAssistant` | Include assistant reply in write-back | boolean | `true` | Pairs the assistant's final answer with the user message when writing back to `L0`. |
+| `skillLearning` | Enable skill learning | boolean *(Live toggle)* | `false` | Asynchronously sends completed turns (user prompt, tool calls/results, and assistant reply) to kernel `/v3/skill/conversation/add` for skill extraction. |
+
+### 6. UI, Model Filtering & Performance
+
+| Key | Settings Title | Type / Range | Default | Description |
+| --- | --- | --- | --- | --- |
+| `showSelectorBar` | Show selector bar above prompt | boolean *(Live toggle)* | `true` | Displays the inline Team / Expert selector bar directly above the input box (`AbovePrompt`). |
+| `ignoreModelPatterns` | Ignored models (blacklist) | string (`,`, `;`, or newline list) | `""` | Model IDs, prefixes (e.g. `deepseek/`, `auto/`), or label keywords where the selector bar and memory injection stay hidden/inactive. Leave empty to stay active on all models; individual models can also be ignored via `/expert ignore`. |
+| `requireMatchingBaseUrl` | Require ANTHROPIC_BASE_URL domain match (direct mode) | boolean *(Live toggle)* | `false` | Optional strict check: when `ANTHROPIC_BASE_URL` points to a non-loopback host whose domain differs from `hubUrl`, hides the plugin. Behind local loopback gateways (`127.0.0.1` / `localhost`), automatically falls back to `ignoreModelPatterns`. |
+| `language` | Language | `"Auto"` \| `"中文"` \| `"English"` | `"Auto"` | UI language for the selector bar, side Panel, and command outputs. `Auto` follows `LC_ALL` / `LC_MESSAGES` / `LANG` (defaults to English if unset on macOS Desktop GUI). |
+| `timeoutMs` | Request timeout (ms) | integer string (`1000–8000`) | `"5000"` | Per-request HTTP timeout in milliseconds (clamped to `1000–8000` to stay safely within Claude Code's 10 s hook budget). |
+| `refreshMs` | List cache TTL (ms) | integer string (`5000–600000`) | `"10000"` | Cache duration in milliseconds for team & expert list requests (clamped to `5000–600000`). Use `/expert sync` or the **Refresh** button to bypass cache immediately. |
 
 ## Built-in Asset Tools (13)
 
