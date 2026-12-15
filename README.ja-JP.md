@@ -18,10 +18,10 @@ docs/           共通ドキュメントとスクリーンショット（予定�
 
 ## プラグイン
 
-| プラグイン | カテゴリ | 内容 | 状態 |
+| プラグイン | カテゴリ | 内容 | 最新リリース |
 | --- | --- | --- | --- |
-| [turn-timing](plugins/turn-timing/README.ja-JP.md) | UI / 時間計測 | 完了した返信ごとに、合計・思考・回答・ツール時間を返信末尾へ追加 | v0.1.5 |
-| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、チーム・エキスパート・タスク選択、初回インプレース確認、L3/L2/L1・共有メモリリコール、13 種の資産ツール、4 タブ管理パネル、ローカル資産インポートを提供 | v1.0.0 |
+| [turn-timing](plugins/turn-timing/README.ja-JP.md) | UI / 時間計測 | 完了した返信ごとに、合計・思考・回答・ツール時間を返信末尾へ追加 | [v0.1.5](https://github.com/ideshun/claude-code-mods/releases/tag/turn-timing-v0.1.5) |
+| [agent-memory](plugins/agent-memory/README.md) | メモリ / ワークフロー | Tencent Agent Memory へ直接接続し、チーム・エキスパート・タスク選択、初回インプレース確認、L3/L2/L1・共有メモリリコール、13 種の資産ツール、4 タブ管理パネル、ローカル資産インポートを提供 | [v1.0.0](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-v1.0.0) |
 
 `turn-timing` は [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md)、[日本語](plugins/turn-timing/README.ja-JP.md)、`agent-memory` は [English](plugins/agent-memory/README.md)、[中文](plugins/agent-memory/README.zh-CN.md) のドキュメントを提供しています。
 
@@ -49,19 +49,25 @@ Claude Desktop の Code タブでは `/plugin install` を使用できません�
 
 ## クイックスタート
 
+### turn-timing
+
 インストール後に返信が完了すると、transcript 末尾に次のような短い文字列が追加されます。
 
 ![時間と token 指標](plugins/turn-timing/assets/effect.png)
 
 ```text
-作業 7m23s · 思考 2m18s · 回答 1m57s · ツール 3m8s & Token 9.5M · 入力 9.5M · キャッシュ 9.2M (98%) · 出力 40k
+作業 7m23s · 思考 2m18s · 回答 1m57s · 工具 3m8s & Token 9.5M · 入力 9.5M · キャッシュ 9.2M (98%) · 出力 40k
 ```
 
 token 指標は既定で有効です（`showTokens`）。Plugins 設定の Language には `Auto`、`中文`、`English`、`日本語`、`Custom` が表示されます。既定値は `English` です。`Auto` は `LANG` / `LC_ALL` / `LC_MESSAGES` が明示的に中国語または日本語の場合のみ切り替え、`Custom` は四つのカスタムラベルを使用します。
 
+### agent-memory
+
+プラグイン設定（`/plugin` または Desktop の **Plugins → Agent memory → Settings**）で `Memory Hub URL`、`Instance ID`、`User Key`（`sk-mem-...`）を入力すると、入力欄直上にチーム／エキスパート選択バーが表示されます。`/expert` で 4 タブ管理パネルを開けます。詳細は [agent-memory README](plugins/agent-memory/README.md)（[中文文档](plugins/agent-memory/README.zh-CN.md)）を参照してください。
+
 ## 開発
 
-対象ホストと一致する Claude Code バージョンを使用してください。このリポジトリは現在、Claude Desktop Code タブ同梱の Claude Code 2.1.321 function-hook API を対象としています。
+対象ホストと一致する Claude Code バージョンを使用してください。このリポジトリは Claude Desktop Code タブ同梱の Claude Code 2.1.321+ function-hook API を対象としています（2.1.332 で検証済み）。
 
 ```bash
 ./scripts/verify.sh

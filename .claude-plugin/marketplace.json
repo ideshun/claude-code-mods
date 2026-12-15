@@ -1,6 +1,6 @@
 {
   "name": "claude-code-mods",
-  "description": "Categorized Claude Code plugins, mods, skills and agents for Claude Desktop workflows.",
+  "description": "Claude Code plugins (agent-memory, turn-timing), mods, skills and agents for Desktop & CLI workflows.",
   "owner": {
     "name": "ideshun",
     "url": "https://github.com/ideshun"
