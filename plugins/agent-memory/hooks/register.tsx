@@ -2601,7 +2601,12 @@ export const register: Register = (on, options) => {
 
     if (flags.writeMemory) {
       const minChars = rt.config.writeMinChars
-      if (minChars > 0 && userText.length < minChars) {
+      // Short confirmations/commands (e.g. "开始实施", "继续", "go") still carry high-value work
+      // when the turn actually executed tools or produced a substantive assistant response.
+      const hasSubstantiveOutcome =
+        capturedTools.length > 0 ||
+        (rt.config.writeAssistant && assistantText.length >= 80)
+      if (minChars > 0 && userText.length < minChars && !hasSubstantiveOutcome) {
         const now = await $.clock.now()
         await update($, activityAtom, prev => ({
           ...prev,

@@ -1411,6 +1411,20 @@ test('writeMemory defaults to true, skips <=4 char greetings, and writes back no
   const imports = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
   expect(imports.length).toBe(1)
   expect((imports[0]!.body.messages as unknown[]).length).toBe(2)
+
+  // Short approval prompt (< 5 chars, e.g. "开始实施") STILL writes back when the turn ran tools or produced a substantive reply.
+  await $.prompt.submit(userPrompt('开始实施'))
+  await $.tool.call({ tool: 'Bash', tool_use_id: 'tu-impl-1', command: 'echo ok' } as any)
+  await $.turn.complete(completeEvent('已完成组件改造并通过全部单测。'))
+  await h.flush()
+  const importsAfterTool = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
+  expect(importsAfterTool.length).toBe(2)
+
+  await $.prompt.submit(userPrompt('总结'))
+  await $.turn.complete(completeEvent('本次改造共涉及两个核心组件：一是新增接口搜索开关与本地缓存过滤策略，二是补齐编号检索与路径展示控制，并已同步补充完整的单元测试与变更记录。'.repeat(2)))
+  await h.flush()
+  const importsAfterSummary = h.httpCalls.filter(call => call.url.endsWith('/api/v1/chat-memory/import'))
+  expect(importsAfterSummary.length).toBe(3)
 })
 
 test('writeMinChars=0 disables minimum length filter and custom threshold is respected', {
