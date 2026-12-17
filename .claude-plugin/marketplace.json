@@ -22,7 +22,7 @@
     {
       "name": "agent-memory",
       "source": "./plugins/agent-memory",
-      "description": "Direct Tencent Agent Memory integration for Claude Code with searchable team/expert/task selection, in-place first-turn confirmation, Turn-1 persona & L3/L2/L1/borrowed-memory/knowledge/skill recall, 13 asset tools, 4-tab governance pane, local import, and write-back.",
+      "description": "Direct Tencent Agent Memory integration for Claude Code with searchable team/expert/task selection, in-place first-turn confirmation & Ask-Only SDK picker (Orca / T3 Code), .agent-memory.json pinning & worktree inheritance, Turn-1 persona & L3/L2/L1/borrowed-memory/knowledge/skill recall, 15 asset/expert tools, 4-tab governance pane, local import, and write-back.",
       "category": "memory",
       "keywords": [
         "agent-memory",

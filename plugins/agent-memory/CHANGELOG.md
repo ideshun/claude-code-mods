@@ -2,6 +2,20 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.3] - 2026-12-17
+
+### Added
+- **Ask-Only 4-option interactive expert picker for third-party SDK / chat hosts (Orca, T3 Code)**: Automatically detects non-Desktop Agent SDK hosts (e.g. `CLAUDE_CODE_ENTRYPOINT=orca`, `ORCA_*`, `T3_ACP_MCP_NODE`) while keeping Claude Desktop and Terminal TUI `AbovePrompt` workflows untouched. First turn presents up to 4 quick options (**Recommended** / **Recent** / **More experts (Browse / Teams / Search)** / **Skip**) plus free-text keyword search, in-place paginated browsing (3 experts/page), and team switching — with zero `{ drop }` and zero model tokens spent.
+- **One-turn minimal status footer in Ask-Only hosts**: Appends a single-line footer (`> Agent Memory · Connected/Switched: <Team> / <Expert>`) on Turn 1 or right after a mid-session expert switch (never repeated on subsequent turns, skipped on silent sentinels like `NO_REPLY`, and automatically stripped before `L0` write-back).
+- **Per-workspace & Bot `.agent-memory.json` pinning + Git worktree inheritance**: Place `.agent-memory.json` in any project or Orca Bot directory to pin `agentId` / `expert`, toggle `enabled` / `pickOnFirstTurn` / `injectMemory` / `writeMemory` / `headless`, and automatically inherit main-repo allowlist & `.agent-memory.json` across Git worktrees.
+- **In-chat expert tools (`am_expert_list` & `am_expert_switch`, 15 built-in tools total)**: List owned experts or switch/disconnect the active expert directly through conversation when `AbovePrompt` / `Pane` UI is unavailable.
+- **Environment variable fallbacks (`AGENT_MEMORY_HUB_URL`, `AGENT_MEMORY_USER_KEY`, `AGENT_MEMORY_INSTANCE_ID`)**: Allows CLI / headless SDK sessions to authenticate even when Desktop Keychain storage is not shared, plus non-secret `session.start ready:` debug diagnostics.
+
+### Fixed
+- **Headless `stream-json` startup crash**: Guarded `$.command.register` and `$.tool.register` in `try/catch` inside `session.start` so headless `stream-json` sessions without a bound REPL never abort tool registration or catalog sync; fail open instead of dropping prompts when `$.ui.ask` is unavailable, and prevented stale local/workspace selections from shadowing `.agent-memory.json` pins.
+- **Catalog failure & empty-team resilience in Ask-Only hosts**: Waits for in-flight catalog sync before prompting, guarantees at least 2 options (eliminating bogus padded `Yes` buttons), shows a clean 2-option **Retry / Skip** card when the Hub is unreachable, surfaces a compact `host: <reason>` error + **Retry loading experts** option when a cached recommendation exists but catalog fetch fails, and keeps `Language: Auto` strictly aligned with the system locale.
+- **Short approval turn L0 write-back**: Turns with short user confirmations (e.g. `"proceed"`, `"go"` under `writeMinChars`) now still write back to `L0` whenever substantive tool calls occurred or the assistant produced a substantive reply (`>= 80` chars).
+
 ## [1.0.2] - 2026-12-15
 
 ### Added

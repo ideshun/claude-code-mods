@@ -1,6 +1,6 @@
 # agent-memory (`claude-plugin-agent-memory`)
 
-Direct **Tencent Agent Memory** integration for **Claude Code** (Desktop & Terminal CLI), featuring an inline searchable **Team / Expert / Task** bar above the prompt, in-place first-turn confirmation, invisible Turn-1 persona & multi-layer memory recall, 13 asset tools, a 4-tab governance panel, and local Claude Code asset import.
+Direct **Tencent Agent Memory** integration for **Claude Code** (Desktop, Terminal CLI, and Agent SDK chat hosts such as Orca & T3 Code), featuring an inline searchable **Team / Expert / Task** bar above the prompt, in-place first-turn confirmation (plus an interactive 4-option Ask-Only picker for SDK hosts), `.agent-memory.json` workspace/bot pinning with Git worktree inheritance, invisible Turn-1 persona & multi-layer memory recall, 15 built-in tools, a 4-tab governance panel, and local Claude Code asset import.
 
 [中文文档](./README.zh-CN.md) · [Changelog](./CHANGELOG.md)
 
@@ -12,16 +12,21 @@ Instead of routing all model traffic through `MemoryProxy (:8096)` and stepping 
   - Click **Team** or **Expert** to open a pinned-header searchable dropdown (multi-token match on name / description / ID, Enter-to-pick, cross-team search, smooth wheel & page scrolling without jitter).
   - Supports **project directory auto-matching** (`projectAutoMatch`): matches workspace folder name to your owned experts on first visit and remembers manual picks per project.
   - Supports **server default sync** (`useServerDefault`) and account-level default locking (`/expert lock` / `/expert unlock`).
-- **Single-step in-place first-turn confirmation (`pickOnFirstTurn`)**:
-  - On a **brand-new empty session**, automatically expands the searchable expert bar below while asking in-place via native `$.ui.ask` (0 model tokens spent) with two choices: **Connect selected assets & Continue** (click Submit to use the default or pick another expert below first) or **Skip (Plain Session)** (hides the card for the rest of the session until re-attached via `/expert`) — **no `Prompt blocked by a hook` warning, no duplicate user bubble, immediate Turn-1 persona & memory injection, and full native `@file` / attachment preservation**.
+- **Single-step in-place first-turn confirmation (`pickOnFirstTurn`) & Ask-Only SDK picker**:
+  - On **Claude Desktop / Terminal TUI** brand-new empty sessions, automatically expands the searchable expert bar below while asking in-place via native `$.ui.ask` (0 model tokens spent) with two choices: **Connect selected assets & Continue** or **Skip (Plain Session)** (hides the card for the rest of the session until re-attached via `/expert`) — **no `Prompt blocked by a hook` warning, no duplicate user bubble, immediate Turn-1 persona & memory injection, and full native `@file` / attachment preservation**.
+  - On **Ask-Only Agent SDK chat hosts (e.g. Orca, T3 Code)** that do not render `AbovePrompt` / `Pane`, switches automatically to a 4-option `$.ui.ask` flow (**Recommended** / **Recent** / **More experts (Browse / Teams / Search)** / **Skip**) with in-place pagination, team switching, live keyword search, automatic catalog error recovery (**Retry / Skip**), and a one-turn minimal status footer (`> Agent Memory · Connected/Switched: ...`, stripped before `L0` write-back).
   - Existing/resumed sessions with prior messages automatically skip confirmation.
+- **Per-workspace / Bot `.agent-memory.json` pinning & Git worktree inheritance**:
+  - Drop `.agent-memory.json` into a repo or Orca Bot directory to pin `agentId` / `expert`, override `enabled` / `pickOnFirstTurn` / `injectMemory` / `writeMemory` / `headless`, and automatically inherit main-repo allowlist & `.agent-memory.json` inside Git worktrees.
+  - Supports `AGENT_MEMORY_HUB_URL`, `AGENT_MEMORY_USER_KEY`, and `AGENT_MEMORY_INSTANCE_ID` environment variable fallbacks for headless CLI / Bot environments where Desktop Keychain storage is not shared.
 - **Workspace allowlist & ignorelist (directory whitelist / blocklist)**:
   - Scope Memory Hub traffic and `AbovePrompt` visibility by workspace path, folder name, or wildcard (`allowedWorkspaces` / `ignoredWorkspaces`), editable in Settings, the **Diagnostics & Settings** directory picker, or `/expert allow` / `/expert ignore-dir`. Ignored workspaces always take precedence over the allowlist.
 - **Full context & multi-layer recall (`prompt.compose` + `prompt.context` + `prompt.submit`)**:
   - Injects `<session_context>` (Team, Expert, active `[Task]`, identity), `L3` core persona, `L2` scene index, up to 2 read-only **borrowed shared memories** (`<borrowed_memory>`), static **Wiki & Code-Graph catalogue** (`<knowledge_tools>`), bound **Skills index** (`<agent-memory-skills>`), and optional **asset reflection guidance** (`<asset_reflection>`).
   - Performs dynamic per-turn `L1` (and optional `L0`) recall via hidden context blocks (`e.context`) without polluting chat bubbles or breaking prompt cache.
   - Guarantees Turn-1 expert profile injection even before `prompt.compose` fires, and automatically re-injects after `/compact`.
-- **13 built-in asset tools (`enableTools`)**:
+- **15 built-in asset & expert tools (`enableTools`)**:
+  - Includes `am_expert_list` & `am_expert_switch` for listing and switching experts directly in conversation on any host, plus 13 Knowledge, Memory, and Skill tools.
   - Strictly scoped to the expert's Hub bindings (`respectBindings`) and never leaks `userKey` to the Knowledge service.
   - Write operations for cloud skills (`allowSkillWrite`) and team wikis (`allowWikiWrite`) are gated off by default for safety.
 - **4-tab interactive Panel (`Pane`)**:
@@ -30,7 +35,7 @@ Instead of routing all model traffic through `MemoryProxy (:8096)` and stepping 
   - **Assets**: Manage bound/unbound team Wiki & Code-Graph assets, 1-click Code-Graph re-index (`Sync`), list & extract cloud Skills, borrow/unbind shared team memories, and **import local `.claude/skills` & recent Claude Code JSONL sessions**.
   - **Diagnostics & Settings**: 3-service health probe (`Hub` / `Kernel` / `Knowledge`), Hub multi-instance discovery, workspace allowlist/ignorelist directory picker, model blacklist management, Proxy conflict detection, and live runtime toggles.
 - **Async L0 write-back & skill learning**:
-  - Writes completed turns back to `L0` (`writeMemory`, configurable minimum length `writeMinChars`, default `5`, `0` = unlimited) and optionally archives tool traces for skill extraction (`skillLearning`).
+  - Writes completed turns back to `L0` (`writeMemory`, configurable minimum length `writeMinChars`, default `5`, `0` = unlimited; short approval turns with tool calls or substantive replies `>= 80` chars are still preserved) and optionally archives tool traces for skill extraction (`skillLearning`).
 
 ## Install
 
@@ -130,7 +135,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 | Key | Settings Title | Type / Range | Default | Description |
 | --- | --- | --- | --- | --- |
-| `enableTools` | Register asset tools | boolean | `true` | Registers the 13 built-in knowledge, memory, and skill tools (`am_*`). Requires a new session to take effect. |
+| `enableTools` | Register asset tools | boolean | `true` | Registers the 15 built-in expert, knowledge, memory, and skill tools (`am_*`). Requires a new session to take effect. |
 | `respectBindings` | Respect Hub asset bindings | boolean | `true` | Restricts Wiki, Code-Graph, and Skill tools strictly to assets bound to the selected expert in Agent Memory Hub. |
 | `allowSkillWrite` | Allow model to create/patch cloud skills | boolean *(Live toggle)* | `false` | Safety gate enabling `am_skill_create`, `am_skill_patch`, and `am_skill_files_write`. Disabled by default. |
 | `allowWikiWrite` | Allow model to write team Wiki docs | boolean *(Live toggle)* | `false` | Safety gate enabling `am_wiki_write` to write and ingest Markdown docs into bound team Wikis. Disabled by default. |
@@ -141,7 +146,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | Key | Settings Title | Type / Range | Default | Description |
 | --- | --- | --- | --- | --- |
 | `writeMemory` | Write turns back to memory | boolean *(Live toggle)* | `true` | Asynchronously imports completed turns back into the selected expert's `L0` memory via `chat-memory/import`. |
-| `writeMinChars` | Write-back minimum characters | integer string (`0–500`) | `"5"` | Minimum user prompt character length required to trigger `L0` write-back (filters out trivial greetings like `hi`/`ok`). Set to `"0"` for no length limit. |
+| `writeMinChars` | Write-back minimum characters | integer string (`0–500`) | `"5"` | Minimum user prompt character length required to trigger `L0` write-back (filters out trivial greetings like `hi`/`ok`; short approval turns that trigger tool calls or substantive `>= 80`-char replies are still written back). Set to `"0"` for no length limit. |
 | `writeAssistant` | Include assistant reply in write-back | boolean | `true` | Pairs the assistant's final answer with the user message when writing back to `L0`. |
 | `skillLearning` | Enable skill learning | boolean *(Live toggle)* | `false` | Asynchronously sends completed turns (user prompt, tool calls/results, and assistant reply) to kernel `/v3/skill/conversation/add` for skill extraction. |
 
@@ -158,10 +163,12 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `timeoutMs` | Request timeout (ms) | integer string (`1000–8000`) | `"5000"` | Per-request HTTP timeout in milliseconds (clamped to `1000–8000` to stay safely within Claude Code's 10 s hook budget). |
 | `refreshMs` | List cache TTL (ms) | integer string (`5000–600000`) | `"10000"` | Cache duration in milliseconds for team & expert list requests (clamped to `5000–600000`). Use `/expert sync` or the **Refresh** button to bypass cache immediately. |
 
-## Built-in Asset Tools (13)
+## Built-in Asset & Expert Tools (15)
 
 | Category | Tool | Gate / Notes |
 | --- | --- | --- |
+| Experts | `am_expert_list` | Lists teams, owned experts, and current session binding (ideal for Orca / T3 Code / headless hosts) |
+| Experts | `am_expert_switch` | Switches or disconnects (`"none"`) the active expert mid-session and returns its `<session_context>` |
 | Knowledge | `am_knowledge_resources` | Lists bound Wiki & Code-Graph resources |
 | Knowledge | `am_knowledge_call` | Invokes bound Wiki search/read or Code-Graph queries (never sends `userKey`) |
 | Knowledge | `am_wiki_write` | Requires `allowWikiWrite: true`; writes & ingests Markdown into a bound Wiki |
