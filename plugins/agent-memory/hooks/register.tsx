@@ -79,7 +79,9 @@ import type { ActivationContext, AgentMemoryConfig, WorkspaceLocalConfig } from 
 import { msg, truncate } from './i18n'
 import {
   buildDynamicRecallContext,
+  cleanAssistantWriteBackText,
   cleanWriteBackText,
+  formatBoundFooterHintBlock,
   formatExpertProfileSection,
   trimSkillIndex,
 } from './prompt'
@@ -150,7 +152,11 @@ type Runtime = {
   mainProjectName: string
   localConfig: WorkspaceLocalConfig | null
   botName: string
+  askOnlyHost: boolean
   headlessHost: boolean
+  recentSelections: AgentMemorySelection[]
+  announcedSelectionKey: string
+  lastSyncError: string
   allowedWorkspaces: string[]
   ignoredWorkspaces: string[]
   knownWorkspaces: string[]
@@ -192,6 +198,27 @@ type Runtime = {
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Strip verbose `agent-memory: $.http.fetch(http://...): ` prefix so error cards show the actual
+ * failure reason (e.g. `No route to host`, `ECONNREFUSED`, `timed out`, `HTTP 401`) instead of
+ * truncating right after the URL.
+ */
+function formatCompactSyncError(raw: string, maxLen = 140): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return ''
+  const stripped = trimmed
+    .replace(/^agent-memory:\s*/i, '')
+    .replace(/^\$\.http\.fetch\((https?:\/\/[^)]+)\):\s*/i, (_, url: string) => {
+      try {
+        const u = new URL(url)
+        return `${u.host}: `
+      } catch {
+        return ''
+      }
+    })
+  return truncate(stripped, maxLen)
 }
 
 function isMemoryProxyUrl(url: string) {
@@ -884,6 +911,8 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       rt.agentsByTeam = agentsByTeam
       rt.selection = selection
       rt.activeTeamId = preferredTeamId
+      rt.recentSelections = persisted.recentSelections
+      rt.lastSyncError = ''
 
       await update($, catalogAtom, prev => ({
         ...prev,
@@ -905,11 +934,18 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       void warmExpertProfile($, rt, selection, gen)
     } catch (error) {
       if (gen !== rt.generation || rt.ended) return
+      const errMsg = errorMessage(error)
+      rt.lastSyncError = errMsg
+      try {
+        $.ui.log(`agent-memory syncCatalog failed: ${errMsg}`, { to: 'debug' })
+      } catch {
+        // ignore if debug logging unavailable
+      }
       try {
         await update($, uiAtom, prev => ({
           ...prev,
           loading: false,
-          error: errorMessage(error),
+          error: errMsg,
         }))
       } catch {
         // Environment unloaded before error state could be written.
@@ -1092,10 +1128,576 @@ async function toggleBarPickerAction(
   }
 }
 
+const ASK_PAGE_SIZE = 3
+const MAX_ASK_STEPS = 20
+
+async function ensureAllTeamsLoaded($: EngineInterface, rt: Runtime, maxTeams = 8): Promise<void> {
+  const missing = rt.teams.filter(team => !(rt.agentsByTeam[team.teamId]?.length)).slice(0, maxTeams)
+  if (missing.length === 0) return
+  await Promise.allSettled(missing.map(team => loadAgentsForTeam($, rt, team.teamId, false)))
+}
+
+async function pickAlternateExpert(
+  $: EngineInterface,
+  rt: Runtime,
+  recommended: AgentMemorySelection | null,
+  activeTeamId: string,
+): Promise<AgentMemorySelection | null> {
+  const teamNameById = new Map(rt.teams.map(team => [team.teamId, team.name]))
+  const excludeId = recommended?.agentId ?? ''
+
+  const verifyCandidate = async (cand: AgentMemorySelection | null | undefined): Promise<AgentMemorySelection | null> => {
+    if (!cand || cand.agentId === '' || cand.agentId === excludeId) return null
+    if (!teamNameById.has(cand.teamId)) return null
+    if (!(rt.agentsByTeam[cand.teamId]?.length)) {
+      await loadAgentsForTeam($, rt, cand.teamId, false).catch(() => {})
+    }
+    const found = (rt.agentsByTeam[cand.teamId] ?? []).find(a => a.owned && a.agentId === cand.agentId)
+    if (!found) return null
+    return {
+      teamId: cand.teamId,
+      teamName: teamNameById.get(cand.teamId) ?? cand.teamName,
+      agentId: found.agentId,
+      agentName: found.name,
+    }
+  }
+
+  // 1. Recent user picks (last selection / workspace history), most recent first.
+  for (const recent of rt.recentSelections) {
+    const valid = await verifyCandidate(recent)
+    if (valid) return valid
+  }
+
+  // 2. Server default expert if different from recommended.
+  const def = serverDefaultToSelection(rt.serverDefault)
+  const validDef = await verifyCandidate(def)
+  if (validDef) return validDef
+
+  // 3. Next owned expert in active team.
+  if (activeTeamId !== '') {
+    const activeOwned = (rt.agentsByTeam[activeTeamId] ?? []).filter(a => a.owned && a.agentId !== excludeId)
+    if (activeOwned[0]) {
+      return {
+        teamId: activeTeamId,
+        teamName: teamNameById.get(activeTeamId) ?? '',
+        agentId: activeOwned[0].agentId,
+        agentName: activeOwned[0].name,
+      }
+    }
+  }
+
+  // 4. First owned expert from another team if active team has only 1 expert.
+  if (rt.teams.length > 1) {
+    await ensureAllTeamsLoaded($, rt, 6)
+    for (const team of rt.teams) {
+      const other = (rt.agentsByTeam[team.teamId] ?? []).find(a => a.owned && a.agentId !== excludeId)
+      if (other) {
+        return {
+          teamId: team.teamId,
+          teamName: team.name,
+          agentId: other.agentId,
+          agentName: other.name,
+        }
+      }
+    }
+  }
+  return null
+}
+
+function isAskSkipKeyword(answer: string): boolean {
+  const lower = answer.trim().toLowerCase()
+  return lower === '' || lower === 'skip' || lower === 'none' || lower === 'no' || lower === '跳过' || lower === '不关联' || lower === '不用'
+}
+
+function isAskTeamKeyword(answer: string): boolean {
+  const lower = answer.trim().toLowerCase()
+  return lower === 'team' || lower === 'teams' || lower === '团队' || lower.startsWith('切换团队')
+}
+
+async function askFirstTurnInAskOnlyHost(
+  $: EngineInterface,
+  rt: Runtime,
+): Promise<{ action: 'continue' | 'continue-auto' }> {
+  const header = msg(rt.locale, '团队资产', 'Agent Memory')
+
+  const bindAndContinue = async (picked: AgentMemorySelection, updateLastLocal: boolean) => {
+    await applySelection($, rt, picked, { persist: true, updateLastLocal })
+    safeInvalidatePromptContext($)
+    return { action: 'continue' as const }
+  }
+
+  const handleAskError = async (error: unknown): Promise<{ action: 'continue' | 'continue-auto' }> => {
+    const errText = errorMessage(error)
+    try {
+      $.ui.log(`agent-memory first-turn ui.ask rejected (ask-only): ${errText}`, { to: 'debug' })
+    } catch {
+      // ignore if debug logging unavailable
+    }
+    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    return { action: 'continue-auto' }
+  }
+
+  // Always wait for any in-flight catalog sync and force-retry once using prompt.submit's fresh `$`
+  // if teams are still empty (e.g. session.start hydrated a cached selection before sync finished, or hit a transient glitch).
+  if (rt.syncInFlight) {
+    await rt.syncInFlight.catch(() => {})
+  }
+  if (rt.teams.length === 0) {
+    await syncCatalog($, rt, true).catch(() => {})
+  }
+
+  // If the Hub is still unreachable or returned no teams/experts AND we have no cached recommendation,
+  // offer a clean 2-option Retry / Skip card with the actual error reason (never an empty `Team ""` loop).
+  for (let retry = 0; rt.teams.length === 0 && !rt.selection && retry < 3; retry++) {
+    const retryLabel = msg(rt.locale, '重试连接 Agent Memory', 'Retry connecting to Agent Memory')
+    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+    const reason = rt.lastSyncError
+      ? msg(rt.locale, `（${formatCompactSyncError(rt.lastSyncError)}）`, ` (${formatCompactSyncError(rt.lastSyncError)})`)
+      : ''
+    const question = msg(
+      rt.locale,
+      `暂时无法加载 Agent Memory 专家列表${reason}。是否重试连接，或跳过以普通会话继续？`,
+      `Unable to load Agent Memory experts${reason}. Retry connecting or skip for a plain session?`,
+    )
+    let answer: string
+    try {
+      answer = (await $.ui.ask(question, { header, options: [retryLabel, skipLabel] })).trim()
+    } catch (error) {
+      return handleAskError(error)
+    }
+    if (answer === retryLabel || /^retry|重试/i.test(answer)) {
+      await syncCatalog($, rt, true).catch(() => {})
+      continue
+    }
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  if (rt.teams.length === 0 && !rt.selection) {
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  let recommended = rt.selection
+  let currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+  if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
+    await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+  }
+
+  let alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => a.owned).length
+  const computeHasMoreExperts = () => {
+    const knownOwnedIds = new Set<string>()
+    for (const list of Object.values(rt.agentsByTeam)) {
+      for (const agent of list) {
+        if (agent.owned) knownOwnedIds.add(agent.agentId)
+      }
+    }
+    return knownOwnedIds.size > (recommended && alternate ? 2 : recommended ? 1 : 0) || rt.teams.length > 1
+  }
+  let hasMoreExperts = computeHasMoreExperts()
+
+  let mode: 'list' | 'teams' = 'list'
+  let searchQuery = ''
+  let page = 0
+  let notice = ''
+
+  // Step 1: up to 4-option quick confirmation screen when a recommended expert exists.
+  // If catalog sync failed while a cached recommendation exists (`rt.teams.length === 0`),
+  // ALWAYS surface the exact sync error and a "Retry loading experts" option instead of silently hiding switching!
+  for (let step1Attempt = 0; recommended && step1Attempt < 4; step1Attempt++) {
+    const catalogUnavailable = rt.teams.length === 0
+    const recLabel = msg(
+      rt.locale,
+      `关联「${truncate(recommended.agentName, 20)}」（推荐）`,
+      `Use "${truncate(recommended.agentName, 20)}" (Recommended)`,
+    )
+    const altLabel = !catalogUnavailable && alternate
+      ? msg(
+        rt.locale,
+        `关联「${truncate(alternate.agentName, 20)}」（常用）`,
+        `Use "${truncate(alternate.agentName, 20)}" (Recent)`,
+      )
+      : ''
+    const moreLabel = msg(rt.locale, '更多专家（列表 / 切团队 / 搜索）', 'More experts (Browse / Teams / Search)')
+    const retryCatalogLabel = msg(rt.locale, '重试加载更多专家（切换 / 浏览）', 'Retry loading experts (Switch / Browse)')
+    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+
+    const options: string[] = [recLabel]
+    if (altLabel !== '' && altLabel !== recLabel) options.push(altLabel)
+    if (catalogUnavailable) {
+      options.push(retryCatalogLabel)
+    } else if (hasMoreExperts) {
+      options.push(moreLabel)
+    }
+    options.push(skipLabel)
+
+    const syncWarn = catalogUnavailable
+      ? msg(
+        rt.locale,
+        `；专家目录拉取失败${rt.lastSyncError ? `：${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
+        `; failed to load expert catalog${rt.lastSyncError ? `: ${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
+      )
+      : ''
+    const question = msg(
+      rt.locale,
+      `是否关联 Agent Memory 团队资产？（推荐：${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}；也可直接在下方输入关键词搜索专家）`,
+      `Connect Agent Memory team assets? (Recommended: ${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}; or type a keyword below to search)`,
+    )
+
+    let answer: string
+    try {
+      answer = (await $.ui.ask(question, { header, options })).trim()
+    } catch (error) {
+      return handleAskError(error)
+    }
+
+    if (answer === recLabel) {
+      return bindAndContinue(recommended, false)
+    }
+    if (alternate && answer === altLabel) {
+      return bindAndContinue(alternate, true)
+    }
+    if (answer === skipLabel || isAskSkipKeyword(answer)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    if (answer === retryCatalogLabel || /^retry|重试/i.test(answer)) {
+      await syncCatalog($, rt, true).catch(() => {})
+      recommended = rt.selection ?? recommended
+      currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+      if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
+        await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+      }
+      alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => a.owned).length
+      hasMoreExperts = computeHasMoreExperts()
+      continue
+    }
+    if (answer === moreLabel) {
+      mode = 'list'
+      searchQuery = ''
+      page = 0
+      break
+    }
+    if (isAskTeamKeyword(answer) && rt.teams.length > 1) {
+      mode = 'teams'
+      page = 0
+      break
+    }
+    if (rt.teams.length === 0) {
+      await syncCatalog($, rt, true).catch(() => {})
+    }
+    await ensureAllTeamsLoaded($, rt)
+    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+    const first = hits[0]
+    if (first && (hits.length === 1 || first.score === 0)) {
+      return bindAndContinue({
+        teamId: first.teamId,
+        teamName: first.teamName,
+        agentId: first.agent.agentId,
+        agentName: first.agent.name,
+      }, true)
+    }
+    if (hits.length > 1) {
+      mode = 'list'
+      searchQuery = answer
+      page = 0
+      break
+    }
+    mode = 'list'
+    searchQuery = ''
+    page = 0
+    notice = msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的专家。`, `No expert matched "${truncate(answer, 20)}".`)
+    break
+  }
+
+  if (!recommended && activeOwnedCount === 0 && rt.teams.length > 1) {
+    await ensureAllTeamsLoaded($, rt)
+  }
+
+  // Step 2+: Paginated in-place $.ui.ask browser / team switcher / live search (0 { drop }, 0 model tokens).
+  const recentOrder = new Map<string, number>()
+  if (recommended) recentOrder.set(recommended.agentId, 0)
+  if (alternate) recentOrder.set(alternate.agentId, 1)
+  rt.recentSelections.forEach((item, idx) => {
+    if (!recentOrder.has(item.agentId)) recentOrder.set(item.agentId, idx + 2)
+  })
+
+  for (let step = 0; step < MAX_ASK_STEPS; step++) {
+    if (mode === 'teams' && rt.teams.length > 1) {
+      const totalPages = Math.max(1, Math.ceil(rt.teams.length / ASK_PAGE_SIZE))
+      const safePage = ((page % totalPages) + totalPages) % totalPages
+      const pageTeams = rt.teams.slice(safePage * ASK_PAGE_SIZE, safePage * ASK_PAGE_SIZE + ASK_PAGE_SIZE)
+      const teamOptionMap = new Map<string, AgentMemoryTeam>()
+      const options: string[] = []
+      for (const team of pageTeams) {
+        const suffix = team.teamId === currentTeamId ? msg(rt.locale, '（当前）', ' (Current)') : ''
+        const label = `${truncate(team.name, 26)}${suffix}`
+        teamOptionMap.set(label, team)
+        options.push(label)
+      }
+      const nextLabel = totalPages > 1
+        ? msg(rt.locale, `下一页 (${safePage + 1}/${totalPages})`, `Next page (${safePage + 1}/${totalPages})`)
+        : msg(rt.locale, '返回专家列表', 'Back to experts')
+      options.push(nextLabel)
+
+      const prefix = notice ? `${notice} ` : ''
+      const question = `${prefix}${msg(
+        rt.locale,
+        `选择团队（第 ${safePage + 1}/${totalPages} 页；可直接输入团队名或专家关键词搜索，输入 skip 不关联）`,
+        `Select team (Page ${safePage + 1}/${totalPages}; type team or expert keyword to search, or "skip")`,
+      )}`
+
+      let answer: string
+      try {
+        answer = (await $.ui.ask(question, { header, options })).trim()
+      } catch (error) {
+        return handleAskError(error)
+      }
+      notice = ''
+
+      const pickedTeam = teamOptionMap.get(answer)
+      if (pickedTeam) {
+        currentTeamId = pickedTeam.teamId
+        rt.activeTeamId = currentTeamId
+        mode = 'list'
+        searchQuery = ''
+        page = 0
+        if (!(rt.agentsByTeam[currentTeamId]?.length)) {
+          await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+        }
+        continue
+      }
+      if (answer === nextLabel) {
+        if (totalPages > 1) {
+          page = (safePage + 1) % totalPages
+        } else {
+          mode = 'list'
+          page = 0
+        }
+        continue
+      }
+      if (isAskSkipKeyword(answer)) {
+        await clearSelectionAction($, rt)
+        return { action: 'continue' }
+      }
+      const teamHits = filterTeams(rt.teams, answer)
+      if (teamHits.length === 1 && teamHits[0]) {
+        currentTeamId = teamHits[0].teamId
+        rt.activeTeamId = currentTeamId
+        mode = 'list'
+        searchQuery = ''
+        page = 0
+        if (!(rt.agentsByTeam[currentTeamId]?.length)) {
+          await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+        }
+        continue
+      }
+      await ensureAllTeamsLoaded($, rt)
+      const expertHits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+      if (expertHits[0] && (expertHits.length === 1 || expertHits[0].score === 0)) {
+        return bindAndContinue({
+          teamId: expertHits[0].teamId,
+          teamName: expertHits[0].teamName,
+          agentId: expertHits[0].agent.agentId,
+          agentName: expertHits[0].agent.name,
+        }, true)
+      }
+      if (expertHits.length > 1) {
+        mode = 'list'
+        searchQuery = answer
+        page = 0
+        continue
+      }
+      notice = msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的团队或专家。`, `No team or expert matched "${truncate(answer, 20)}".`)
+      continue
+    }
+
+    // mode === 'list'
+    if (searchQuery !== '') {
+      await ensureAllTeamsLoaded($, rt)
+    } else if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
+      await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+    }
+
+    const currentTeamName = rt.teams.find(t => t.teamId === currentTeamId)?.name ?? ''
+    const rawItems = searchQuery !== ''
+      ? filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, searchQuery)
+      : [...(rt.agentsByTeam[currentTeamId] ?? [])]
+        .filter(agent => agent.owned)
+        .sort((a, b) => {
+          const ra = recentOrder.get(a.agentId) ?? 999
+          const rb = recentOrder.get(b.agentId) ?? 999
+          return ra !== rb ? ra - rb : 0
+        })
+        .map(agent => ({
+          teamId: currentTeamId,
+          teamName: currentTeamName,
+          agent,
+          crossTeam: false,
+          score: 0,
+        }))
+
+    const totalPages = Math.max(1, Math.ceil(rawItems.length / ASK_PAGE_SIZE))
+    const safePage = ((page % totalPages) + totalPages) % totalPages
+    const pageItems = rawItems.slice(safePage * ASK_PAGE_SIZE, safePage * ASK_PAGE_SIZE + ASK_PAGE_SIZE)
+
+    const itemOptionMap = new Map<string, (typeof pageItems)[number]>()
+    const options: string[] = []
+    const usedLabels = new Set<string>()
+    for (const item of pageItems) {
+      const tag = recommended && item.agent.agentId === recommended.agentId
+        ? msg(rt.locale, '（推荐）', ' (Recommended)')
+        : ''
+      let label = `${truncate(item.agent.name, 22)}${item.crossTeam ? ` · ${truncate(item.teamName, 12)}` : ''}${tag}`
+      if (usedLabels.has(label)) {
+        label = `${truncate(item.agent.name, 16)} · ${truncate(item.teamName, 12)} (${item.agent.agentId.slice(-4)})`
+      }
+      usedLabels.add(label)
+      itemOptionMap.set(label, item)
+      options.push(label)
+    }
+
+    const hasNextPage = safePage + 1 < totalPages
+    const canClearSearch = searchQuery !== ''
+    const canSwitchTeam = rt.teams.length > 1
+    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+    const refreshLabel = msg(rt.locale, '刷新专家列表', 'Refresh experts')
+    let actionKind: 'next' | 'first-page' | 'clear-search' | 'teams' | 'skip'
+    let actionLabel: string
+    if (hasNextPage) {
+      actionKind = 'next'
+      actionLabel = msg(
+        rt.locale,
+        `下一页 (${safePage + 2}/${totalPages})`,
+        `Next page (${safePage + 2}/${totalPages})`,
+      )
+    } else if (canClearSearch) {
+      actionKind = 'clear-search'
+      actionLabel = msg(rt.locale, '清除搜索（返回全部）', 'Clear search (show all)')
+    } else if (canSwitchTeam) {
+      actionKind = 'teams'
+      actionLabel = msg(
+        rt.locale,
+        `切换团队（当前：${truncate(currentTeamName, 14)}）`,
+        `Switch team (${truncate(currentTeamName, 14)})`,
+      )
+    } else if (totalPages > 1) {
+      actionKind = 'first-page'
+      actionLabel = msg(rt.locale, '返回第 1 页', 'Back to page 1')
+    } else {
+      actionKind = 'skip'
+      actionLabel = skipLabel
+    }
+    options.push(actionLabel)
+    // Claude Code's $.ui.ask requires >= 2 options (otherwise it pads a bogus "Yes" option).
+    if (options.length < 2) {
+      if (actionKind !== 'skip') {
+        options.push(skipLabel)
+      } else {
+        options.unshift(refreshLabel)
+      }
+    }
+
+    const prefix = notice ? `${notice} ` : ''
+    const scopeHint = searchQuery !== ''
+      ? msg(rt.locale, `搜索「${truncate(searchQuery, 16)}」共 ${rawItems.length} 位`, `Search "${truncate(searchQuery, 16)}" (${rawItems.length})`)
+      : msg(rt.locale, `团队「${truncate(currentTeamName, 18)}」`, `Team "${truncate(currentTeamName, 18)}"`)
+    const shortcutsHint = canSwitchTeam
+      ? msg(rt.locale, '输入关键词跨团队搜索，输入 team 切团队，skip 不关联', 'type keyword to search, "team" to switch team, "skip" for plain chat')
+      : msg(rt.locale, '输入关键词搜索专家，输入 skip 不关联', 'type keyword to search, or "skip" for plain chat')
+    const question = `${prefix}${msg(
+      rt.locale,
+      `选择专家 · ${scopeHint}（第 ${safePage + 1}/${totalPages} 页；${shortcutsHint}）`,
+      `Select expert · ${scopeHint} (Page ${safePage + 1}/${totalPages}; ${shortcutsHint})`,
+    )}`
+
+    let answer: string
+    try {
+      answer = (await $.ui.ask(question, { header, options })).trim()
+    } catch (error) {
+      return handleAskError(error)
+    }
+    notice = ''
+
+    const pickedItem = itemOptionMap.get(answer)
+    if (pickedItem) {
+      return bindAndContinue({
+        teamId: pickedItem.teamId,
+        teamName: pickedItem.teamName,
+        agentId: pickedItem.agent.agentId,
+        agentName: pickedItem.agent.name,
+      }, true)
+    }
+    if (answer === refreshLabel) {
+      await syncCatalog($, rt, true).catch(() => {})
+      if (currentTeamId === '' && rt.teams[0]) {
+        currentTeamId = rt.teams[0].teamId
+      }
+      page = 0
+      continue
+    }
+    if (answer === skipLabel || isAskSkipKeyword(answer)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    if (answer === actionLabel) {
+      if (actionKind === 'next') {
+        page = safePage + 1
+      } else if (actionKind === 'first-page') {
+        page = 0
+      } else if (actionKind === 'clear-search') {
+        searchQuery = ''
+        page = 0
+      } else if (actionKind === 'teams') {
+        mode = 'teams'
+        page = 0
+      } else {
+        await clearSelectionAction($, rt)
+        return { action: 'continue' }
+      }
+      continue
+    }
+    if (isAskTeamKeyword(answer) && rt.teams.length > 1) {
+      mode = 'teams'
+      page = 0
+      continue
+    }
+
+    // Free-text keyword search across all teams.
+    await ensureAllTeamsLoaded($, rt)
+    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+    const first = hits[0]
+    if (first && (hits.length === 1 || first.score === 0)) {
+      return bindAndContinue({
+        teamId: first.teamId,
+        teamName: first.teamName,
+        agentId: first.agent.agentId,
+        agentName: first.agent.name,
+      }, true)
+    }
+    if (hits.length > 1) {
+      searchQuery = answer
+      page = 0
+      continue
+    }
+    notice = msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的专家。`, `No expert matched "${truncate(answer, 20)}".`)
+  }
+
+  return { action: 'continue-auto' }
+}
+
 async function askFirstTurnAssociation(
   $: EngineInterface,
   rt: Runtime,
 ): Promise<{ action: 'continue' | 'continue-auto' | 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+  if (rt.askOnlyHost) {
+    return askFirstTurnInAskOnlyHost($, rt)
+  }
   const recommended = rt.selection
   const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
 
@@ -2094,7 +2696,11 @@ export const register: Register = (on, options) => {
     mainProjectName: '',
     localConfig: null,
     botName: '',
+    askOnlyHost: false,
     headlessHost: false,
+    recentSelections: [],
+    announcedSelectionKey: '',
+    lastSyncError: '',
     allowedWorkspaces: [],
     ignoredWorkspaces: [],
     knownWorkspaces: [],
@@ -2149,7 +2755,11 @@ export const register: Register = (on, options) => {
     rt.mainProjectName = ''
     rt.localConfig = null
     rt.botName = ''
+    rt.askOnlyHost = false
     rt.headlessHost = false
+    rt.recentSelections = []
+    rt.announcedSelectionKey = ''
+    rt.lastSyncError = ''
     rt.firstTurnConfirmed = false
     rt.sessionSkipped = false
     rt.pendingPrompt = ''
@@ -2182,6 +2792,12 @@ export const register: Register = (on, options) => {
       baseUrlRaw,
       t3Env,
       orcaBotEnv,
+      orcaAppVerEnv,
+      orcaStructuredEnv,
+      orcaSessionIdEnv,
+      entrypointEnv,
+      desktopVerEnv,
+      sdkVerEnv,
       envHubUrl,
       envUserKey,
       envInstanceId,
@@ -2197,6 +2813,12 @@ export const register: Register = (on, options) => {
       $.env.get('ANTHROPIC_BASE_URL'),
       $.env.get('T3_ACP_MCP_NODE'),
       $.env.get('ORCA_BOT_ID'),
+      $.env.get('ORCA_APP_VERSION'),
+      $.env.get('ORCA_STRUCTURED_SESSION'),
+      $.env.get('ORCA_AGENT_SESSION_ID'),
+      $.env.get('CLAUDE_CODE_ENTRYPOINT'),
+      $.env.get('CLAUDE_CODE_DESKTOP_APP_VERSION'),
+      $.env.get('CLAUDE_AGENT_SDK_VERSION'),
       $.env.get('AGENT_MEMORY_HUB_URL'),
       $.env.get('AGENT_MEMORY_USER_KEY'),
       $.env.get('AGENT_MEMORY_INSTANCE_ID'),
@@ -2225,20 +2847,33 @@ export const register: Register = (on, options) => {
       rt.api = createApiContext(rt.config)
     }
 
+    const entrypoint = (entrypointEnv ?? '').trim()
+    const isNativeDesktop = /^claude-desktop/i.test(entrypoint) || (desktopVerEnv ?? '').trim() !== ''
+    const isOrcaHost = Boolean(
+      wsCtx.isOrcaBot ||
+      /^orca$/i.test(entrypoint) ||
+      (orcaBotEnv ?? '').trim() !== '' ||
+      (orcaAppVerEnv ?? '').trim() !== '' ||
+      (orcaStructuredEnv ?? '').trim() !== '' ||
+      (orcaSessionIdEnv ?? '').trim() !== '',
+    )
+    const isT3Host = (t3Env ?? '').trim() !== ''
+    const isThirdPartySdk = !isNativeDesktop && (
+      /^sdk/i.test(entrypoint) ||
+      ((sdkVerEnv ?? '').trim() !== '' && entrypoint !== '' && !/^cli$/i.test(entrypoint))
+    )
+
     rt.mainWorkspaceKey = wsCtx.mainWorkspaceKey
     rt.mainProjectName = wsCtx.mainProjectName
     rt.localConfig = wsCtx.localConfig
     rt.botName = wsCtx.botName
-    rt.headlessHost = Boolean(
-      wsCtx.isOrcaBot ||
-      wsCtx.localConfig?.headless === true ||
-      (t3Env ?? '').trim() !== '' ||
-      (orcaBotEnv ?? '').trim() !== '',
-    )
+    rt.askOnlyHost = Boolean(isOrcaHost || isT3Host || isThirdPartySdk || wsCtx.localConfig?.headless === true)
+    rt.headlessHost = Boolean(rt.askOnlyHost)
 
     const persisted = await loadPersistedState($, rt.currentSessionId, rt.workspaceKey, rt.mainWorkspaceKey)
     if (gen !== rt.generation || rt.ended) return result
 
+    rt.recentSelections = persisted.recentSelections
     const locale = resolveLocale(rt.config, lcAll || lcMessages || lang || 'en')
     const baseUrl = (baseUrlRaw ?? '').trim()
     rt.locale = locale
@@ -2351,7 +2986,7 @@ export const register: Register = (on, options) => {
 
     try {
       $.ui.log(
-        `agent-memory session.start ready: configured=${rt.configured} (hub=${rt.config.hubUrl !== ''}, key=${rt.config.userKey !== ''}) active=${rt.endpointActive} reason=${rt.endpointReason} ws=${rt.workspaceKey} pin=${rt.localConfig?.agentId || rt.localConfig?.expert || ''}`,
+        `agent-memory session.start ready: configured=${rt.configured} (hub=${rt.config.hubUrl !== ''}, key=${rt.config.userKey !== ''}) active=${rt.endpointActive} reason=${rt.endpointReason} askOnly=${rt.askOnlyHost} ws=${rt.workspaceKey} pin=${rt.localConfig?.agentId || rt.localConfig?.expert || ''}`,
         { to: 'debug' },
       )
     } catch {
@@ -2409,6 +3044,8 @@ export const register: Register = (on, options) => {
     rt.submittedTurns = 0
     rt.lastProfileActivityKey = ''
     rt.lastContextProfileKey = ''
+    rt.announcedSelectionKey = ''
+    rt.lastSyncError = ''
     rt.turnTools = []
     rt.syncInFlight = null
     await update($, catalogAtom, prev => ({
@@ -2431,6 +3068,7 @@ export const register: Register = (on, options) => {
       rt.currentSessionId = nextSessionId
       rt.firstTurnConfirmed = await safeHasSessionHistory($)
       rt.sessionSkipped = false
+      rt.announcedSelectionKey = ''
       rt.pendingPrompt = ''
       rt.pendingPromptAutoSend = false
       await update($, uiAtom, prev => ({ ...prev, sessionSkipped: false, firstTurnAsking: false, barPicker: 'none' as const, pendingPrompt: '', pendingPromptAutoSend: false }))
@@ -2720,6 +3358,15 @@ export const register: Register = (on, options) => {
       contextBlocks.push(recall.contextText)
     }
 
+    if (rt.askOnlyHost) {
+      const announceKey = `${sessionId}:${selection.teamId}:${selection.agentId}`
+      if (rt.announcedSelectionKey !== announceKey) {
+        const switched = rt.announcedSelectionKey !== '' && rt.announcedSelectionKey.startsWith(`${sessionId}:`)
+        contextBlocks.push(formatBoundFooterHintBlock(selection, rt.locale, switched))
+        rt.announcedSelectionKey = announceKey
+      }
+    }
+
     if (contextBlocks.length === 0) return next(e)
     rt.lastInjectionKey = dedupeKey
     return next({
@@ -2859,10 +3506,17 @@ export const register: Register = (on, options) => {
               assetReflection: flags.assetReflection,
             })
             : ''
+          let footerHint = ''
+          if (rt.askOnlyHost) {
+            const sid = await getSessionId($, rt)
+            rt.announcedSelectionKey = `${sid}:${picked.teamId}:${picked.agentId}`
+            footerHint = formatBoundFooterHintBlock(picked, rt.locale, true)
+          }
           return {
             result: [
               `已切换当前会话专家为：${picked.teamName} / ${picked.agentName}（${picked.agentId}）。`,
               profileText,
+              footerHint,
             ].filter(Boolean).join('\n\n'),
           }
         }
@@ -2932,7 +3586,7 @@ export const register: Register = (on, options) => {
     if (!rt.configured || !isEndpointActive(rt) || e.agentId !== undefined) return result
 
     const userText = cleanWriteBackText(rt.lastUserText)
-    const assistantText = (e.answer || '').trim()
+    const assistantText = cleanAssistantWriteBackText(e.answer || '')
     const capturedTools = rt.turnTools.slice()
     rt.lastUserText = ''
     rt.turnTools = []

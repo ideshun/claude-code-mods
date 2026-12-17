@@ -101,6 +101,7 @@ type HarnessConfig = {
   localFiles?: Record<string, string>
   root?: () => string
   failCommandRegister?: boolean
+  failAllHttp?: () => boolean
 }
 
 function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
@@ -201,6 +202,16 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   })
 
   on('http.fetch', (_, e) => {
+    if (cfg.failAllHttp?.()) {
+      return {
+        value: {
+          status: 503,
+          ok: false,
+          headers: { 'content-type': 'text/plain' },
+          text: 'Connection refused',
+        },
+      }
+    }
     const headers = e.init?.headers ?? {}
     let body: Record<string, unknown> = {}
     try {
@@ -2085,4 +2096,331 @@ test('headless CLI falls back to AGENT_MEMORY_USER_KEY env var when Desktop keyc
   expect(h.registeredTools.length).toBe(15)
   const res = await $.prompt.submit(userPrompt('确认环境变量兜底密钥已生效'))
   expect((res.context ?? []).join('\n')).toContain('id: a-pg')
+})
+
+test('Orca chat host uses 4-option Ask-Only picker, supports pagination/team switch/search with zero drop, and emits one-turn status footer', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  let sid = 'orca-chat-1'
+  let rootDir = '/Users/dev/Code/demo-app'
+  const seenQuestions: Array<{ question: string; options: string[] }> = []
+  let queuedAnswers: string[] = []
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    const opts = (first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label))
+    seenQuestions.push({ question: q, options: opts })
+    const ans = queuedAnswers.shift() ?? ''
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: ans } },
+      text: `User has answered your questions: "${q}"="${ans}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => sid,
+    root: () => rootDir,
+    extraDbAgents: [
+      { agent_id: 'a-redis', name: 'Redis专家', description: '缓存架构', owner_user_id: 'u-me' },
+      { agent_id: 'a-es', name: 'ES专家', description: '搜索引擎', owner_user_id: 'u-me' },
+    ],
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      ORCA_STRUCTURED_SESSION: '1',
+      LANG: 'C.UTF-8',
+    },
+  })
+
+  // 1) Screen 1 offers 4 options including 2nd expert (PG专家).
+  // Picking option 2 binds PG专家 in-place (ZERO drop), injects one-turn status footer on Turn 1 ONLY, and strips footer from L0 write-back.
+  await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
+  await h.flush()
+  queuedAnswers = ['关联「PG专家」（常用）']
+  const res1 = await $.prompt.submit(userPrompt('排查一下查询耗时'))
+  expect('drop' in res1 && res1.drop).toBeFalsy()
+  expect(seenQuestions.length).toBe(1)
+  expect(seenQuestions[0]!.question).toContain('是否关联 Agent Memory 团队资产')
+  expect(seenQuestions[0]!.question).not.toContain('下方搜索切换')
+  expect(seenQuestions[0]!.options).toEqual([
+    '关联「MySQL专家」（推荐）',
+    '关联「PG专家」（常用）',
+    '更多专家（列表 / 切团队 / 搜索）',
+    '不关联（普通会话）',
+  ])
+  const ctx1 = (res1.context ?? []).join('\n')
+  expect(ctx1).toContain('name: PG专家')
+  expect(ctx1).toContain('<agent-memory-status-notice once="true">')
+  expect(ctx1).toContain('> Agent Memory · 已关联：数据库团队 / PG专家')
+
+  // Complete Turn 1 with the footer appended -> L0 write-back must strip the status footer line.
+  await $.turn.complete(completeEvent('已定位索引失效原因。\n\n> Agent Memory · 已关联：数据库团队 / PG专家'))
+  await h.flush()
+  const writeCall = h.httpCalls.find(c => c.url.endsWith('/api/v1/chat-memory/import'))
+  expect(writeCall).toBeDefined()
+  const writtenText = JSON.stringify(writeCall?.body ?? {})
+  expect(writtenText).toContain('已定位索引失效原因')
+  expect(writtenText).not.toContain('> Agent Memory · 已关联')
+
+  // Turn 2 with same expert must NOT repeat the one-turn status footer.
+  const res2 = await $.prompt.submit(userPrompt('顺便看下慢日志配置'))
+  expect((res2.context ?? []).join('\n')).not.toContain('<agent-memory-status-notice')
+
+  // Mid-session am_expert_switch emits "已切换" footer once, and Turn 3 does NOT repeat it.
+  const switchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: 'React专家' } as any)
+  expect(String(switchRes.result ?? '')).toContain('> Agent Memory · 已切换：前端团队 / React专家')
+  const res3 = await $.prompt.submit(userPrompt('检查组件重渲染'))
+  expect((res3.context ?? []).join('\n')).not.toContain('<agent-memory-status-notice')
+
+  // 2) New session in another workspace: "更多专家" -> "切换团队" -> "数据库团队" -> "下一页 (2/2)" -> "ES专家" (all in-place, ZERO drop).
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'orca-chat-2'
+  rootDir = '/Users/dev/Code/other-app'
+  seenQuestions.length = 0
+  await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
+  await h.flush()
+  queuedAnswers = [
+    '更多专家（列表 / 切团队 / 搜索）',
+    '切换团队（当前：前端团队）',
+    '数据库团队',
+    '下一页 (2/2)',
+    'ES专家',
+  ]
+  const res4 = await $.prompt.submit(userPrompt('帮我看下全文检索索引'))
+  expect('drop' in res4 && res4.drop).toBeFalsy()
+  expect(seenQuestions.length).toBe(5)
+  expect(seenQuestions[1]!.options).toContain('切换团队（当前：前端团队）')
+  expect(seenQuestions[2]!.options).toContain('数据库团队')
+  expect(seenQuestions[3]!.options).toContain('下一页 (2/2)')
+  expect(seenQuestions[4]!.options).toContain('ES专家')
+  expect((res4.context ?? []).join('\n')).toContain('id: a-es')
+  expect((res4.context ?? []).join('\n')).toContain('expert="ES专家"')
+  expect((res4.context ?? []).join('\n')).toContain('> Agent Memory · 已关联：数据库团队 / ES专家')
+
+  // 3) Unmatched free-text search in Orca NEVER drops; re-prompts in-place with hint, then keyword search binds directly.
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'orca-chat-3'
+  rootDir = '/Users/dev/Code/third-app'
+  seenQuestions.length = 0
+  await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
+  await h.flush()
+  queuedAnswers = [
+    '完全不存在的专家关键词',
+    'Redis',
+  ]
+  const res5 = await $.prompt.submit(userPrompt('优化连接池参数'))
+  expect('drop' in res5 && res5.drop).toBeFalsy()
+  expect(seenQuestions.length).toBe(2)
+  expect(seenQuestions[1]!.question).toContain('未找到匹配')
+  expect((res5.context ?? []).join('\n')).toContain('id: a-redis')
+  expect((res5.context ?? []).join('\n')).toContain('expert="Redis专家"')
+})
+
+test('Claude Desktop entrypoint keeps Native UI 2-option single-step ask without status footer notice', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-native-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      CLAUDE_AGENT_SDK_VERSION: '1.0.0',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.prompt.submit(userPrompt('hi desktop'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect(seenOptions[0]).toEqual(['关联已选资产并继续', '不关联（普通会话）'])
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+  expect((res.context ?? []).join('\n')).not.toContain('<agent-memory-status-notice')
+})
+
+test('language=Auto respects non-zh system locale (e.g. LANG=C.UTF-8) even when expert names are Chinese', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    language: 'Auto',
+  },
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: seenOptions[0]![0]! } },
+      text: `User has answered your questions: "${q}"="${seenOptions[0]![0]!}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-en-auto-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      LANG: 'C.UTF-8',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.prompt.submit(userPrompt('check english auto locale'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect(seenOptions[0]).toEqual([
+    'Use "MySQL专家" (Recommended)',
+    'Use "PG专家" (Recent)',
+    'More experts (Browse / Teams / Search)',
+    'Skip (Plain Session)',
+  ])
+  expect((res.context ?? []).join('\n')).toContain('> Agent Memory · Connected: 数据库团队 / MySQL专家')
+})
+
+test('Ask-Only host shows 2-option Retry/Skip card (never empty Team "" or 1-option Yes) when Hub is unreachable, and recovers into 4-option picker on Retry', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    language: 'Auto',
+  },
+}, async ($, on) => {
+  let hubOffline = true
+  const seenQuestions: Array<{ question: string; options: string[] }> = []
+  let queuedAnswers: string[] = []
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    const opts = (first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label))
+    seenQuestions.push({ question: q, options: opts })
+    const ans = queuedAnswers.shift() ?? ''
+    if (ans === 'Retry connecting to Agent Memory') {
+      hubOffline = false
+    }
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: ans } },
+      text: `User has answered your questions: "${q}"="${ans}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-offline-retry-1',
+    failAllHttp: () => hubOffline,
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      LANG: 'C.UTF-8',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+
+  queuedAnswers = [
+    'Retry connecting to Agent Memory',
+    'Use "MySQL专家" (Recommended)',
+  ]
+  const res = await $.prompt.submit(userPrompt('check hub recovery'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect(seenQuestions.length).toBe(2)
+  // Step 1: clean 2-option Retry / Skip card with actual error reason, NEVER `Team ""` or <2 options.
+  expect(seenQuestions[0]!.question).toContain('HTTP 503')
+  expect(seenQuestions[0]!.question).not.toContain('Team ""')
+  expect(seenQuestions[0]!.options).toEqual([
+    'Retry connecting to Agent Memory',
+    'Skip (Plain Session)',
+  ])
+  // Step 2: after Retry succeeds, seamlessly transitions to the 4-option expert selector.
+  expect(seenQuestions[1]!.options).toEqual([
+    'Use "MySQL专家" (Recommended)',
+    'Use "PG专家" (Recent)',
+    'More experts (Browse / Teams / Search)',
+    'Skip (Plain Session)',
+  ])
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+  expect((res.context ?? []).join('\n')).toContain('> Agent Memory · Connected: 数据库团队 / MySQL专家')
+})
+
+test('Ask-Only host with cached workspace recommendation still shows Retry loading experts and sync error when catalog fails, then expands to 4 options on Retry', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    language: 'Auto',
+  },
+}, async ($, on) => {
+  let hubOffline = true
+  const seenQuestions: Array<{ question: string; options: string[] }> = []
+  let queuedAnswers: string[] = []
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    const opts = (first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label))
+    seenQuestions.push({ question: q, options: opts })
+    const ans = queuedAnswers.shift() ?? ''
+    if (ans === 'Retry loading experts (Switch / Browse)') {
+      hubOffline = false
+    }
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: ans } },
+      text: `User has answered your questions: "${q}"="${ans}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-cached-offline-1',
+    root: () => '/Users/dev/.orca/bots/bot',
+    stored: {
+      'workspace-selections-v1': {
+        '/Users/dev/.orca/bots/bot': {
+          teamId: 't-db',
+          teamName: '数据库团队',
+          agentId: 'a-mysql',
+          agentName: 'MySQL专家',
+          updatedAt: 1000,
+        },
+      },
+    },
+    failAllHttp: () => hubOffline,
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      LANG: 'C.UTF-8',
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot', surface: null, isInteractive: false })
+  await h.flush()
+
+  queuedAnswers = [
+    'Retry loading experts (Switch / Browse)',
+    'Use "PG专家" (Recent)',
+  ]
+  const res = await $.prompt.submit(userPrompt('check cached rec with offline catalog'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect(seenQuestions.length).toBe(2)
+  // Step 1: cached recommendation + explicit sync error + Retry loading experts option (never collapses to 2 options silently).
+  expect(seenQuestions[0]!.question).toContain('failed to load expert catalog')
+  expect(seenQuestions[0]!.question).toContain('HTTP 503')
+  expect(seenQuestions[0]!.options).toEqual([
+    'Use "MySQL专家" (Recommended)',
+    'Retry loading experts (Switch / Browse)',
+    'Skip (Plain Session)',
+  ])
+  // Step 2: after Retry succeeds, shows full 4-option picker and lets user switch to PG专家!
+  expect(seenQuestions[1]!.options).toEqual([
+    'Use "MySQL专家" (Recommended)',
+    'Use "PG专家" (Recent)',
+    'More experts (Browse / Teams / Search)',
+    'Skip (Plain Session)',
+  ])
+  expect((res.context ?? []).join('\n')).toContain('name: PG专家')
 })

@@ -308,6 +308,7 @@ export function formatExpertProfileSection(
       '- 当用户提及历史对话、个人偏好、过往方案或需要读取 <l2_scene_index> 中的某个场景文档时，主动调用 mcp__agent-memory__am_memory_search（查 L1/L0 传 query，读 L2 场景正文传 path）。',
       '- 如发现过时或错误记忆，可用 mcp__agent-memory__am_memory_update（支持 L1/L2/L3）修正或 mcp__agent-memory__am_memory_delete（支持 L1/L0）删除。',
       '- 需要查团队 Wiki 或代码图谱时，直接参考 <knowledge_tools> 清单并用 mcp__agent-memory__am_knowledge_call 查询（需要更多筛选再调 am_knowledge_resources）。',
+      '- 当用户要求查看当前/可选专家或切换专家时，调用 mcp__agent-memory__am_expert_list 或 mcp__agent-memory__am_expert_switch。',
     )
   }
   guideLines.push('</agent-memory-guide>')
@@ -321,6 +322,37 @@ export function formatExpertProfileSection(
   return sections.join('\n\n')
 }
 
+export function formatBoundFooterHintBlock(
+  selection: AgentMemorySelection,
+  locale: 'zh' | 'en',
+  switched = false,
+): string {
+  const team = quarantine(selection.teamName || selection.teamId)
+  const agent = quarantine(selection.agentName || selection.agentId)
+  if (locale === 'zh') {
+    const verb = switched ? '已切换' : '已关联'
+    return [
+      '<agent-memory-status-notice once="true">',
+      '请仅在本轮回复的最后另起一行原样附上以下极简状态角标（不要展开解释，后续轮次无需重复；若本轮仅输出 NO_REPLY 等静默标记则不要附带）：',
+      `> Agent Memory · ${verb}：${team} / ${agent}`,
+      '</agent-memory-status-notice>',
+    ].join('\n')
+  }
+  const verb = switched ? 'Switched' : 'Connected'
+  return [
+    '<agent-memory-status-notice once="true">',
+    'Append this single-line status footer verbatim at the very end of THIS reply only (no extra explanation, do not repeat on later turns; omit if replying with a silent sentinel like NO_REPLY):',
+    `> Agent Memory · ${verb}: ${team} / ${agent}`,
+    '</agent-memory-status-notice>',
+  ].join('\n')
+}
+
+const STATUS_FOOTER_RE = /\n*>\s*Agent Memory\s*·\s*(?:已关联|已切换|Connected|Switched)[:：][^\n]*$/g
+
+export function cleanAssistantWriteBackText(text: string) {
+  return text.trim().replace(STATUS_FOOTER_RE, '').trim()
+}
+
 export function cleanWriteBackText(text: string) {
   const trimmed = text.trim()
   if (trimmed === '') return ''
@@ -328,6 +360,7 @@ export function cleanWriteBackText(text: string) {
   return trimmed
     .replace(/\n+Your final answer is delivered automatically[\s\S]*$/, '')
     .replace(/\n+If your last action is a message to your parent[\s\S]*$/, '')
+    .replace(STATUS_FOOTER_RE, '')
     .trim()
 }
 

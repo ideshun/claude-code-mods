@@ -170,6 +170,7 @@ export type PersistedSnapshot = {
   sessionSelection: AgentMemorySelection | null
   workspaceSelection: AgentMemorySelection | null
   lastSelection: AgentMemorySelection | null
+  recentSelections: AgentMemorySelection[]
   isCleared: boolean
   toggles: AgentMemoryRuntimeToggles
   ignoredModels: string[]
@@ -194,12 +195,27 @@ export async function loadPersistedState(
     readStringList($, STORE_ALLOWED_WORKSPACES),
     readStringList($, STORE_IGNORED_WORKSPACES),
   ])
+  const lastSelection = isSelection(rawLast) ? rawLast : null
+  const recentCandidates: AgentMemorySelection[] = [
+    ...(lastSelection ? [lastSelection] : []),
+    ...Object.values(workspaceMap),
+    ...Object.values(map),
+  ].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+  const seenAgentIds = new Set<string>()
+  const recentSelections: AgentMemorySelection[] = []
+  for (const item of recentCandidates) {
+    if (seenAgentIds.has(item.agentId)) continue
+    seenAgentIds.add(item.agentId)
+    recentSelections.push(item)
+    if (recentSelections.length >= 10) break
+  }
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
     workspaceSelection: (workspaceKey ? workspaceMap[workspaceKey] : undefined) ??
       (fallbackWorkspaceKey ? workspaceMap[fallbackWorkspaceKey] : undefined) ??
       null,
-    lastSelection: isSelection(rawLast) ? rawLast : null,
+    lastSelection,
+    recentSelections,
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,
     ignoredModels,
