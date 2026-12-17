@@ -31,6 +31,8 @@ import { trimSkillIndex } from './prompt'
 const TOOL_TEXT_LIMIT = 12000
 
 export const TOOL_NAMES = {
+  expertList: 'am_expert_list',
+  expertSwitch: 'am_expert_switch',
   knowledgeResources: 'am_knowledge_resources',
   knowledgeCall: 'am_knowledge_call',
   wikiWrite: 'am_wiki_write',
@@ -47,6 +49,8 @@ export const TOOL_NAMES = {
 } as const
 
 export const FULL_TOOL_NAMES = {
+  expertList: `mcp__agent-memory__${TOOL_NAMES.expertList}`,
+  expertSwitch: `mcp__agent-memory__${TOOL_NAMES.expertSwitch}`,
   knowledgeResources: `mcp__agent-memory__${TOOL_NAMES.knowledgeResources}`,
   knowledgeCall: `mcp__agent-memory__${TOOL_NAMES.knowledgeCall}`,
   wikiWrite: `mcp__agent-memory__${TOOL_NAMES.wikiWrite}`,
@@ -63,6 +67,36 @@ export const FULL_TOOL_NAMES = {
 } as const
 
 export const TOOL_SPECS: readonly ToolSpec[] = [
+  {
+    name: TOOL_NAMES.expertList,
+    description:
+      '列出当前 Agent Memory 账号下可见的团队与本人名下专家（及当前会话已关联专家），支持按关键词过滤。适合在 Orca Bot Chat、T3 Code 等无选人卡片的客户端中查看和选择专家。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '可选：按专家名称、简介、团队名或 ID 过滤。' },
+        refresh: { type: 'boolean', description: '是否强制跳过缓存重新拉取列表，默认 false。' },
+      },
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
+  {
+    name: TOOL_NAMES.expertSwitch,
+    description:
+      '切换当前会话关联的 Agent Memory 专家（传 expert="none" 可解除绑定进入普通会话），并立即返回新专家的 <session_context> 核心画像摘要，便于在无选人卡片的客户端（如 Orca Bot Chat / T3 Code）中直接通过对话切换专家。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        expert: { type: 'string', description: '目标专家名称、ID 或关键词；传 "none" / "clear" 取消专家关联。' },
+        team: { type: 'string', description: '可选：当多个团队存在同名专家时，指定团队名称或 teamId。' },
+        save_to_workspace: { type: 'boolean', description: '是否同时记住为当前项目目录的默认专家，默认 true。' },
+      },
+      required: ['expert'],
+      additionalProperties: false,
+    },
+    isDeferred: false,
+  },
   {
     name: TOOL_NAMES.knowledgeResources,
     description:

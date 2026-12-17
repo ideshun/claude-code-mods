@@ -71,9 +71,11 @@ import {
   normalizeConfig,
   normalizeModelId,
   normalizeWorkspaceRule,
+  parseWorkspaceLocalConfig,
   resolveLocale,
+  resolveWorktreeMainRepo,
 } from './config'
-import type { ActivationContext, AgentMemoryConfig } from './config'
+import type { ActivationContext, AgentMemoryConfig, WorkspaceLocalConfig } from './config'
 import { msg, truncate } from './i18n'
 import {
   buildDynamicRecallContext,
@@ -144,6 +146,11 @@ type Runtime = {
   homeDir: string
   workspaceKey: string
   projectName: string
+  mainWorkspaceKey: string
+  mainProjectName: string
+  localConfig: WorkspaceLocalConfig | null
+  botName: string
+  headlessHost: boolean
   allowedWorkspaces: string[]
   ignoredWorkspaces: string[]
   knownWorkspaces: string[]
@@ -305,10 +312,116 @@ function safeInvalidatePromptContext($: EngineInterface) {
 function activationCtx(rt: Runtime): ActivationContext {
   return {
     workspacePath: rt.workspaceKey,
+    fallbackWorkspacePath: rt.mainWorkspaceKey,
     homeDir: rt.homeDir,
     allowedWorkspaces: rt.allowedWorkspaces,
     ignoredWorkspaces: rt.ignoredWorkspaces,
+    localEnabled: rt.localConfig?.enabled,
   }
+}
+
+async function safeReadTextFile($: EngineInterface, filePath: string): Promise<string> {
+  if (filePath === '') return ''
+  try {
+    if (!(await $.fs.exists(filePath))) return ''
+    const content = await $.fs.read(filePath)
+    return typeof content === 'string' ? content : ''
+  } catch {
+    return ''
+  }
+}
+
+async function loadWorkspaceContext($: EngineInterface, workspaceKey: string): Promise<{
+  mainWorkspaceKey: string
+  mainProjectName: string
+  localConfig: WorkspaceLocalConfig | null
+  isOrcaBot: boolean
+  botName: string
+}> {
+  if (workspaceKey === '') {
+    return { mainWorkspaceKey: '', mainProjectName: '', localConfig: null, isOrcaBot: false, botName: '' }
+  }
+  const cleanWs = normalizeWorkspaceRule(workspaceKey)
+  const [dotGitText, localJsonText, botJsonText] = await Promise.all([
+    safeReadTextFile($, `${cleanWs}/.git`),
+    safeReadTextFile($, `${cleanWs}/.agent-memory.json`),
+    safeReadTextFile($, `${cleanWs}/bot.json`),
+  ])
+  const mainRepoPath = dotGitText !== '' ? resolveWorktreeMainRepo(cleanWs, dotGitText) : ''
+  const mainInfo = mainRepoPath !== '' ? normalizeWorkspacePath(mainRepoPath) : { key: '', name: '' }
+  let localConfig = parseWorkspaceLocalConfig(localJsonText)
+  if (!localConfig && mainInfo.key !== '') {
+    const mainLocalText = await safeReadTextFile($, `${mainInfo.key}/.agent-memory.json`)
+    localConfig = parseWorkspaceLocalConfig(mainLocalText)
+  }
+  let botName = ''
+  let isOrcaBot = /\/\.orca\/bots\//i.test(cleanWs)
+  if (botJsonText !== '') {
+    isOrcaBot = true
+    try {
+      const parsed = JSON.parse(botJsonText) as { name?: unknown }
+      if (typeof parsed?.name === 'string' && parsed.name.trim() !== '') {
+        botName = parsed.name.trim()
+      }
+    } catch {
+      // ignore malformed bot.json
+    }
+  }
+  return {
+    mainWorkspaceKey: mainInfo.key,
+    mainProjectName: mainInfo.name,
+    localConfig,
+    isOrcaBot,
+    botName,
+  }
+}
+
+async function resolveLocalPinnedExpert(
+  $: EngineInterface,
+  rt: Runtime,
+  teams: readonly AgentMemoryTeam[],
+  force: boolean,
+): Promise<AgentMemorySelection | null> {
+  const cfg = rt.localConfig
+  if (!cfg || (!cfg.agentId && !cfg.expert)) return null
+
+  const teamFilter = (cfg.teamId || cfg.team || '').trim().toLowerCase()
+  const candidateTeams = teamFilter !== ''
+    ? teams.filter(t => t.teamId.toLowerCase() === teamFilter || t.name.toLowerCase() === teamFilter || t.name.toLowerCase().includes(teamFilter))
+    : teams
+  const searchTeams = candidateTeams.length > 0 ? candidateTeams : teams
+
+  const targetId = (cfg.agentId ?? '').trim()
+  const targetName = (cfg.expert ?? '').trim()
+  const targetLower = targetName.toLowerCase()
+
+  let partialMatch: AgentMemorySelection | null = null
+  for (const team of searchTeams) {
+    const agents = await listAgents($, rt.api, team.teamId, force)
+    const owned = agents.filter(a => a.owned)
+    if (targetId !== '') {
+      const byId = owned.find(a => a.agentId === targetId)
+      if (byId) {
+        return { teamId: team.teamId, teamName: team.name, agentId: byId.agentId, agentName: byId.name }
+      }
+    }
+    if (targetName !== '') {
+      const exact = owned.find(a => a.agentId === targetName || a.name.toLowerCase() === targetLower)
+      if (exact) {
+        return { teamId: team.teamId, teamName: team.name, agentId: exact.agentId, agentName: exact.name }
+      }
+      if (!partialMatch) {
+        const fuzzy = owned.find(a =>
+          a.name.toLowerCase().includes(targetLower) ||
+          a.description.toLowerCase().includes(targetLower),
+        )
+        if (fuzzy) {
+          partialMatch = { teamId: team.teamId, teamName: team.name, agentId: fuzzy.agentId, agentName: fuzzy.name }
+        }
+      }
+    }
+  }
+  return partialMatch
 }
 
 function parentDirOf(rawPath: string): string {
@@ -632,7 +745,7 @@ async function warmExpertProfile(
   gen: number,
 ) {
   if (!selection || !rt.configured || !isEndpointActive(rt)) return
-  const flags = effectiveFlags(rt.config, rt.toggles)
+  const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
   if (!flags.injectMemory) return
   try {
     await getAgentProfile($, rt.api, selection, {
@@ -687,7 +800,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       const sessionId = await getSessionId($, rt)
       const [me, persisted] = await Promise.all([
         getIdentity($, rt.api, force),
-        loadPersistedState($, sessionId, rt.workspaceKey),
+        loadPersistedState($, sessionId, rt.workspaceKey, rt.mainWorkspaceKey),
       ])
       if (gen !== rt.generation || rt.ended) return
       const teams = await listTeams($, rt.api, force)
@@ -696,16 +809,24 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       if (gen !== rt.generation || rt.ended) return
 
       rt.serverDefault = serverDefault
-      const flags = effectiveFlags(rt.config, rt.toggles)
+      const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
       let selection = rt.selection ?? persisted.sessionSelection
 
       if (!selection && !persisted.isCleared) {
         let pickedAutomatically = false
-        // 1. Project-directory binding & auto-matching (remembers per-repo pick, or matches repo name).
-        if (flags.projectAutoMatch) {
+        // 0. Explicit workspace/bot `.agent-memory.json` pinned expert.
+        selection = await resolveLocalPinnedExpert($, rt, teams, force)
+        // 1. Project-directory binding & auto-matching (remembers per-repo pick, or matches repo / worktree / bot name).
+        if (!selection && flags.projectAutoMatch) {
           selection = await resolveLocalCandidate($, rt, persisted.workspaceSelection, teams, force)
           if (!selection && rt.projectName !== '') {
             selection = await findOwnedAgentByProject($, rt.api, teams, rt.projectName, force)
+          }
+          if (!selection && rt.mainProjectName !== '' && rt.mainProjectName !== rt.projectName) {
+            selection = await findOwnedAgentByProject($, rt.api, teams, rt.mainProjectName, force)
+          }
+          if (!selection && rt.botName !== '' && rt.botName !== rt.projectName) {
+            selection = await findOwnedAgentByProject($, rt.api, teams, rt.botName, force)
           }
         }
         // 2. Fallback to server default / global local history according to useServerDefault toggle.
@@ -974,7 +1095,7 @@ async function toggleBarPickerAction(
 async function askFirstTurnAssociation(
   $: EngineInterface,
   rt: Runtime,
-): Promise<{ action: 'continue' } | { action: 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+): Promise<{ action: 'continue' | 'continue-auto' | 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
   const recommended = rt.selection
   const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
 
@@ -1030,6 +1151,11 @@ async function askFirstTurnAssociation(
     if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
       await clearSelectionAction($, rt)
       return { action: 'continue' }
+    }
+    // In headless / third-party chat hosts (e.g. Orca Bot Chat, T3 Code) where AbovePrompt cannot render,
+    // NEVER drop the user prompt — fail open with the auto-matched / default expert.
+    if (rt.headlessHost) {
+      return { action: 'continue-auto' }
     }
     // Surface/host does not support $.ui.ask in this state: gracefully fall back to AbovePrompt confirm card.
     return { action: 'fallback-confirm' }
@@ -1964,6 +2090,11 @@ export const register: Register = (on, options) => {
     homeDir: '',
     workspaceKey: '',
     projectName: '',
+    mainWorkspaceKey: '',
+    mainProjectName: '',
+    localConfig: null,
+    botName: '',
+    headlessHost: false,
     allowedWorkspaces: [],
     ignoredWorkspaces: [],
     knownWorkspaces: [],
@@ -2014,6 +2145,11 @@ export const register: Register = (on, options) => {
     const wsInfo = normalizeWorkspacePath(wsPath)
     rt.workspaceKey = wsInfo.key
     rt.projectName = wsInfo.name
+    rt.mainWorkspaceKey = ''
+    rt.mainProjectName = ''
+    rt.localConfig = null
+    rt.botName = ''
+    rt.headlessHost = false
     rt.firstTurnConfirmed = false
     rt.sessionSkipped = false
     rt.pendingPrompt = ''
@@ -2038,17 +2174,69 @@ export const register: Register = (on, options) => {
     rt.borrowedMemories = []
     rt.syncInFlight = null
 
-    const [lcAll, lcMessages, lang, homeEnv, baseUrlRaw, currentModel, modelLabels, persisted, hasHistory] = await Promise.all([
+    const [
+      lcAll,
+      lcMessages,
+      lang,
+      homeEnv,
+      baseUrlRaw,
+      t3Env,
+      orcaBotEnv,
+      envHubUrl,
+      envUserKey,
+      envInstanceId,
+      currentModel,
+      modelLabels,
+      wsCtx,
+      hasHistory,
+    ] = await Promise.all([
       $.env.get('LC_ALL'),
       $.env.get('LC_MESSAGES'),
       $.env.get('LANG'),
       $.env.get('HOME'),
       $.env.get('ANTHROPIC_BASE_URL'),
+      $.env.get('T3_ACP_MCP_NODE'),
+      $.env.get('ORCA_BOT_ID'),
+      $.env.get('AGENT_MEMORY_HUB_URL'),
+      $.env.get('AGENT_MEMORY_USER_KEY'),
+      $.env.get('AGENT_MEMORY_INSTANCE_ID'),
       safeGetSessionModel($),
       safeReadModelLabels($),
-      loadPersistedState($, rt.currentSessionId, rt.workspaceKey),
+      loadWorkspaceContext($, rt.workspaceKey),
       safeHasSessionHistory($),
     ])
+    if (gen !== rt.generation || rt.ended) return result
+
+    // In CLI / headless hosts (e.g. Orca Bot Chat, T3 Code), Claude Desktop's keychain-stored `userKey`
+    // may not be shared automatically; allow falling back to AGENT_MEMORY_* env vars when plugin options are empty.
+    const nextHubUrl = rt.config.hubUrl || (envHubUrl ?? '').trim().split('#')[0]!.trim().replace(/\/+$/, '')
+    const nextUserKey = rt.config.userKey || (envUserKey ?? '').trim()
+    const nextInstanceId = (envInstanceId ?? '').trim() && rt.config.instanceId === 'default' && !options.instanceId
+      ? (envInstanceId ?? '').trim()
+      : rt.config.instanceId
+    if (nextHubUrl !== rt.config.hubUrl || nextUserKey !== rt.config.userKey || nextInstanceId !== rt.config.instanceId) {
+      rt.config = {
+        ...rt.config,
+        hubUrl: nextHubUrl,
+        userKey: nextUserKey,
+        instanceId: nextInstanceId,
+      }
+      rt.configured = isConfigured(rt.config)
+      rt.api = createApiContext(rt.config)
+    }
+
+    rt.mainWorkspaceKey = wsCtx.mainWorkspaceKey
+    rt.mainProjectName = wsCtx.mainProjectName
+    rt.localConfig = wsCtx.localConfig
+    rt.botName = wsCtx.botName
+    rt.headlessHost = Boolean(
+      wsCtx.isOrcaBot ||
+      wsCtx.localConfig?.headless === true ||
+      (t3Env ?? '').trim() !== '' ||
+      (orcaBotEnv ?? '').trim() !== '',
+    )
+
+    const persisted = await loadPersistedState($, rt.currentSessionId, rt.workspaceKey, rt.mainWorkspaceKey)
     if (gen !== rt.generation || rt.ended) return result
 
     const locale = resolveLocale(rt.config, lcAll || lcMessages || lang || 'en')
@@ -2064,7 +2252,7 @@ export const register: Register = (on, options) => {
     rt.ignoredWorkspaces = persisted.ignoredWorkspaces
     rt.knownWorkspaces = await discoverCandidateWorkspaces($, rt, persisted.knownWorkspaces)
     if (gen !== rt.generation || rt.ended) return result
-    const flags = effectiveFlags(rt.config, persisted.toggles)
+    const flags = effectiveFlags(rt.config, persisted.toggles, rt.localConfig)
 
     const verdict = evaluateActivation(
       rt.config,
@@ -2087,12 +2275,14 @@ export const register: Register = (on, options) => {
       : ''
 
     // Hydrate session selection immediately; if fresh session, hydrate per-project pick or local last pick.
+    // Skip hydrating stale local/workspace picks when `.agent-memory.json` explicitly pins an expert so syncCatalog resolves the pinned expert.
+    const hasLocalPin = Boolean(rt.localConfig?.agentId || rt.localConfig?.expert)
     const immediateSelection =
       persisted.sessionSelection ??
-      (!persisted.isCleared && flags.projectAutoMatch ? persisted.workspaceSelection : null) ??
-      (!persisted.isCleared && !flags.useServerDefault ? persisted.lastSelection : null)
+      (!hasLocalPin && !persisted.isCleared && flags.projectAutoMatch ? persisted.workspaceSelection : null) ??
+      (!hasLocalPin && !persisted.isCleared && !flags.useServerDefault ? persisted.lastSelection : null)
 
-    if (persisted.sessionSelection || persisted.isCleared || hasHistory) {
+    if (persisted.sessionSelection || persisted.isCleared || hasHistory || !flags.pickOnFirstTurn) {
       rt.firstTurnConfirmed = true
     }
     rt.sessionSkipped = persisted.isCleared && !persisted.sessionSelection
@@ -2126,19 +2316,46 @@ export const register: Register = (on, options) => {
     await update($, memoryAtom, () => initialMemoryState)
     await update($, assetsAtom, () => initialAssetsState)
 
-    await $.command.register({
-      name: 'expert',
-      description: msg(locale, '选择 Agent Memory 团队与专家、浏览记忆或检测连接', 'Pick an Agent Memory team & expert, browse memories, or test connection'),
-      argumentHint: '[list | use <name> | clear | status]',
-      immediate: true,
-    })
+    // Headless / stream-json / -p hosts (e.g. Orca Bot Chat) run without an interactive REPL session
+    // and reject $.command.register; guard registration so tools and catalog sync always proceed.
+    try {
+      await $.command.register({
+        name: 'expert',
+        description: msg(locale, '选择 Agent Memory 团队与专家、浏览记忆或检测连接', 'Pick an Agent Memory team & expert, browse memories, or test connection'),
+        argumentHint: '[list | use <name> | clear | status]',
+        immediate: true,
+      })
+    } catch (error) {
+      try {
+        $.ui.log(`agent-memory command.register skipped: ${errorMessage(error)}`, { to: 'debug' })
+      } catch {
+        // ignore if debug logging unavailable
+      }
+    }
 
     if (rt.configured && rt.config.enableTools) {
-      await registerAssetTools($)
+      try {
+        await registerAssetTools($)
+      } catch (error) {
+        try {
+          $.ui.log(`agent-memory tool.register skipped: ${errorMessage(error)}`, { to: 'debug' })
+        } catch {
+          // ignore if debug logging unavailable
+        }
+      }
     }
 
     if (rt.configured && isEndpointActive(rt)) {
       void syncCatalog($, rt, false)
+    }
+
+    try {
+      $.ui.log(
+        `agent-memory session.start ready: configured=${rt.configured} (hub=${rt.config.hubUrl !== ''}, key=${rt.config.userKey !== ''}) active=${rt.endpointActive} reason=${rt.endpointReason} ws=${rt.workspaceKey} pin=${rt.localConfig?.agentId || rt.localConfig?.expert || ''}`,
+        { to: 'debug' },
+      )
+    } catch {
+      // ignore if debug logging unavailable
     }
 
     return result
@@ -2247,7 +2464,7 @@ export const register: Register = (on, options) => {
   on('prompt.context', async ($, e, next) => {
     const base = await next(e)
     if (!rt.configured || !isEndpointActive(rt) || rt.sessionSkipped) return base
-    const flags = effectiveFlags(rt.config, rt.toggles)
+    const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
     if (!flags.injectMemory) return base
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) return base
 
@@ -2293,7 +2510,7 @@ export const register: Register = (on, options) => {
       await refreshEndpointContext($, rt, { explicitModel: liveModel, syncIfActivated: true })
     }
     if (!isEndpointActive(rt)) return base
-    const flags = effectiveFlags(rt.config, rt.toggles)
+    const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
     if (!flags.injectMemory) return base
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) return base
 
@@ -2357,7 +2574,7 @@ export const register: Register = (on, options) => {
     const query = e.text.trim()
     if (query === '') return next(e)
 
-    const flags = effectiveFlags(rt.config, rt.toggles)
+    const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
 
     // First-turn opt-in confirmation: only on brand-new sessions (resumed sessions already have message history).
     // Calls $.ui.ask directly WITHOUT gating on isInteractive / surface / surfaces() because Claude Desktop
@@ -2376,7 +2593,19 @@ export const register: Register = (on, options) => {
       } else {
         await ensureSelection($, rt)
         const outcome = await askFirstTurnAssociation($, rt)
-        if (outcome.action === 'fallback-confirm' || outcome.action === 'open-picker') {
+        if (outcome.action === 'continue-auto') {
+          rt.firstTurnConfirmed = true
+          rt.barPicker = 'none'
+          rt.barSearch = ''
+          rt.barScrollOffset = 0
+          await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+          if (rt.selection && !rt.sessionSkipped) {
+            const sid = await getSessionId($, rt)
+            const now = await $.clock.now()
+            await saveSessionSelection($, sid, rt.selection, now, { updateLastLocal: false })
+          }
+          safeInvalidatePromptContext($)
+        } else if (outcome.action === 'fallback-confirm' || outcome.action === 'open-picker') {
           const autoSend = canAutoResendPrompt(e.text, Boolean(e.attachments && e.attachments.length > 0))
           const nextPicker: AgentMemoryBarPicker = outcome.action === 'open-picker' ? 'agent' : 'confirm'
           const nextSearch = outcome.action === 'open-picker' ? (outcome.search ?? '') : ''
@@ -2510,10 +2739,136 @@ export const register: Register = (on, options) => {
       ...toolArgs
     } = e as Record<string, unknown>
 
-    if (OUR_TOOL_SET.has(e.tool)) {
+    const toolName: string = e.tool
+    if (OUR_TOOL_SET.has(toolName)) {
       try {
+        if (toolName === FULL_TOOL_NAMES.expertList) {
+          if (!rt.configured) throw new Error('Agent Memory 尚未配置 hubUrl 与 userKey。')
+          const refresh = toolArgs.refresh === true
+          const query = String(toolArgs.query ?? '').trim()
+          if (refresh || rt.teams.length === 0) {
+            await syncCatalog($, rt, refresh)
+          }
+          const teams = rt.teams.length > 0 ? rt.teams : await listTeams($, rt.api, refresh)
+          const agentsByTeam: Record<string, AgentMemoryAgent[]> = { ...rt.agentsByTeam }
+          for (const team of teams) {
+            if (refresh || !(agentsByTeam[team.teamId]?.length)) {
+              agentsByTeam[team.teamId] = await listAgents($, rt.api, team.teamId, refresh)
+            }
+          }
+          rt.teams = teams
+          rt.agentsByTeam = agentsByTeam
+          const activeTeamId = rt.activeTeamId || rt.selection?.teamId || teams[0]?.teamId || ''
+          const lines: string[] = [
+            rt.selection && !rt.sessionSkipped
+              ? `当前关联专家：${rt.selection.teamName} / ${rt.selection.agentName}（agentId=${rt.selection.agentId}）`
+              : '当前会话未关联专家（普通会话）。',
+          ]
+          if (query !== '') {
+            const matches = filterAgents({ teams, agentsByTeam }, activeTeamId, query)
+            if (matches.length === 0) {
+              lines.push(`未找到匹配「${query}」的本人名下专家。`)
+            } else {
+              lines.push(`匹配「${query}」的专家（共 ${matches.length} 位）：`)
+              for (const item of matches.slice(0, 20)) {
+                const desc = item.agent.description ? ` — ${truncate(item.agent.description, 100)}` : ''
+                lines.push(`- [${item.teamName}] ${item.agent.name} (${item.agent.agentId})${desc}`)
+              }
+            }
+          } else {
+            for (const team of teams) {
+              const owned = (agentsByTeam[team.teamId] ?? []).filter(a => a.owned)
+              lines.push(`团队：${team.name}（${team.teamId}，本人专家 ${owned.length} 位）`)
+              for (const agent of owned.slice(0, 20)) {
+                const currentMark = rt.selection?.agentId === agent.agentId && !rt.sessionSkipped ? ' [当前]' : ''
+                const desc = agent.description ? ` — ${truncate(agent.description, 100)}` : ''
+                lines.push(`  - ${agent.name} (${agent.agentId})${currentMark}${desc}`)
+              }
+            }
+          }
+          return { result: lines.join('\n') }
+        }
+
+        if (toolName === FULL_TOOL_NAMES.expertSwitch) {
+          if (!rt.configured) throw new Error('Agent Memory 尚未配置 hubUrl 与 userKey。')
+          const rawTarget = String(toolArgs.expert ?? '').trim()
+          const teamFilter = String(toolArgs.team ?? '').trim().toLowerCase()
+          const saveToWorkspace = toolArgs.save_to_workspace !== false
+          if (rawTarget === '') throw new Error('expert 不能为空。')
+          if (/^(none|clear|off|skip)$/i.test(rawTarget)) {
+            await clearSelectionAction($, rt)
+            return { result: '已取消当前会话的专家关联，后续将按普通会话继续。' }
+          }
+          if (rt.teams.length === 0) {
+            await syncCatalog($, rt, false)
+          }
+          const teams = rt.teams.length > 0 ? rt.teams : await listTeams($, rt.api, false)
+          const searchTeams = teamFilter !== ''
+            ? teams.filter(t => t.teamId.toLowerCase() === teamFilter || t.name.toLowerCase().includes(teamFilter))
+            : teams
+          const targetTeams = searchTeams.length > 0 ? searchTeams : teams
+          const agentsByTeam: Record<string, AgentMemoryAgent[]> = { ...rt.agentsByTeam }
+          for (const team of targetTeams) {
+            if (!(agentsByTeam[team.teamId]?.length)) {
+              agentsByTeam[team.teamId] = await listAgents($, rt.api, team.teamId, false)
+            }
+          }
+          rt.teams = teams
+          rt.agentsByTeam = agentsByTeam
+
+          const needleLower = rawTarget.toLowerCase()
+          let picked: AgentMemorySelection | null = null
+          for (const team of targetTeams) {
+            const owned = (agentsByTeam[team.teamId] ?? []).filter(a => a.owned)
+            const exact = owned.find(a => a.agentId === rawTarget || a.name.toLowerCase() === needleLower)
+            if (exact) {
+              picked = { teamId: team.teamId, teamName: team.name, agentId: exact.agentId, agentName: exact.name }
+              break
+            }
+          }
+          if (!picked) {
+            const activeTeamId = targetTeams[0]?.teamId ?? ''
+            const fuzzy = filterAgents({ teams: targetTeams, agentsByTeam }, activeTeamId, rawTarget)[0]
+            if (fuzzy) {
+              picked = {
+                teamId: fuzzy.teamId,
+                teamName: fuzzy.teamName,
+                agentId: fuzzy.agent.agentId,
+                agentName: fuzzy.agent.name,
+              }
+            }
+          }
+          if (!picked) {
+            throw new Error(`未找到匹配「${rawTarget}」的本人名下专家，请先调用 am_expert_list 查看可用列表。`)
+          }
+          await applySelection($, rt, picked, { persist: true, updateLastLocal: saveToWorkspace })
+          const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
+          const profile = await getAgentProfile($, rt.api, picked, {
+            includeKnowledge: flags.knowledgeIndex,
+            includeBorrowed: flags.includeBorrowedMemories,
+          }).catch(() => null)
+          const profileText = profile
+            ? formatExpertProfileSection(picked, profile, {
+              task: rt.activeTask,
+              includeSkillIndex: rt.config.skillIndex,
+              includeKnowledgeIndex: flags.knowledgeIndex,
+              includeBorrowedMemories: flags.includeBorrowedMemories,
+              enableTools: rt.config.enableTools,
+              allowSkillWrite: flags.allowSkillWrite,
+              allowWikiWrite: flags.allowWikiWrite,
+              assetReflection: flags.assetReflection,
+            })
+            : ''
+          return {
+            result: [
+              `已切换当前会话专家为：${picked.teamName} / ${picked.agentName}（${picked.agentId}）。`,
+              profileText,
+            ].filter(Boolean).join('\n\n'),
+          }
+        }
+
         const scope = await resolveToolScope($, rt)
-        const flags = effectiveFlags(rt.config, rt.toggles)
+        const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
         const sessionId = await getSessionId($, rt)
         const text = await executeAssetTool($, rt.api, scope, e.tool, toolArgs, async record => {
           const now = await $.clock.now()
@@ -2590,7 +2945,7 @@ export const register: Register = (on, options) => {
       rt.sessionMessages = rt.sessionMessages.slice(-SESSION_MESSAGE_LIMIT)
     }
 
-    const flags = effectiveFlags(rt.config, rt.toggles)
+    const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
     if (!flags.writeMemory && !flags.skillLearning) return result
 
     const selection = rt.selection
@@ -3123,7 +3478,7 @@ export const register: Register = (on, options) => {
       read($, activityAtom),
       read($, togglesAtom),
     ])
-    const flags = effectiveFlags(rt.config, toggles)
+    const flags = effectiveFlags(rt.config, toggles, rt.localConfig)
     if (!flags.showSelectorBar || ui.sessionSkipped) return next(e)
 
     const liveModel = await safeGetSessionModel($)
@@ -3137,9 +3492,11 @@ export const register: Register = (on, options) => {
       ui.ignoredModels,
       {
         workspacePath: ui.currentWorkspace || rt.workspaceKey,
+        fallbackWorkspacePath: rt.mainWorkspaceKey,
         homeDir: rt.homeDir,
         allowedWorkspaces: ui.allowedWorkspaces,
         ignoredWorkspaces: ui.ignoredWorkspaces,
+        localEnabled: rt.localConfig?.enabled,
       },
     )
     if (rt.configured && !verdict.active) {

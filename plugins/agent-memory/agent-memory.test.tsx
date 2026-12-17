@@ -99,6 +99,8 @@ type HarnessConfig = {
   serverDefault?: { team_id: string; agent_id: string; task_id?: string } | null
   includeBorrowed?: boolean
   localFiles?: Record<string, string>
+  root?: () => string
+  failCommandRegister?: boolean
 }
 
 function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
@@ -115,7 +117,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   let lastSubmittedContext: readonly string[] | undefined
 
   on('session.id', () => ({ value: cfg.sessionId ? cfg.sessionId() : 'sess-1' }))
-  on('session.root', () => ({ value: cfg.localFiles ? '/workspace/demo' : '' }))
+  on('session.root', () => ({ value: cfg.root ? cfg.root() : (cfg.localFiles ? '/workspace/demo' : '') }))
   if (cfg.localFiles) {
     const fileMap = cfg.localFiles
     on('fs.exists', (_, e) => {
@@ -170,6 +172,9 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
     return { value: { tool: `mcp__agent-memory__${e.name}` } }
   })
   on('command.register', (_, e) => {
+    if (cfg.failCommandRegister) {
+      throw new Error('$.command.register is not available in this mode: no session is bound in this process')
+    }
     registeredCommands.push(e.name)
     return { value: { command: e.name } }
   })
@@ -549,7 +554,7 @@ test('auto-selects first owned expert, filters non-owned, and switches via searc
   await h.flush()
 
   expect(h.registeredCommands).toContain('expert')
-  expect(h.registeredTools.length).toBe(13)
+  expect(h.registeredTools.length).toBe(15)
 
   for (const surface of ['desktop', 'terminal'] as const) {
     const bar = await $.ui.mount({ ...abovePromptProps(), surface })
@@ -1934,4 +1939,150 @@ test('first-turn $.ui.ask confirms in-place in a single step with searchable bar
   const barSkipped = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   expect(await barSkipped.find({ key: 'am:team' })).toBeUndefined()
   await barSkipped.unmount()
+})
+
+test('Orca Bot .agent-memory.json pins expert silently, bypasses allowlist, and headless hosts fail open without dropping', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    allowedWorkspaces: '/Users/dev/Code/work',
+  },
+}, async ($, on) => {
+  let sid = 'orca-bot-pinned'
+  let rootDir = '/Users/dev/.orca/bots/pg-bot'
+  const h = setupHarness(on, {
+    sessionId: () => sid,
+    root: () => rootDir,
+    localFiles: {
+      '/Users/dev/.orca/bots/pg-bot/bot.json': JSON.stringify({ name: 'PG助手', agent: 'claude' }),
+      '/Users/dev/.orca/bots/pg-bot/.agent-memory.json': JSON.stringify({ enabled: true, expert: 'PG专家' }),
+      '/Users/dev/.orca/bots/unpinned-bot/bot.json': JSON.stringify({ name: 'React专家', agent: 'claude' }),
+    },
+  })
+
+  // 1) Orca Bot with .agent-memory.json: bypasses global allowlist, pins PG专家, skips first-turn confirm silently, injects Turn-1 profile.
+  await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
+  await h.flush()
+  const res1 = await $.prompt.submit(userPrompt('排查 PostgreSQL 索引失效问题'))
+  expect('drop' in res1 && res1.drop).toBeFalsy()
+  expect((res1.context ?? []).join('\n')).toContain('<session_context>')
+  expect((res1.context ?? []).join('\n')).toContain('name: PG专家')
+  await $.turn.complete(completeEvent('已分析执行计划并给出索引优化建议。'))
+  await h.flush()
+  expect(h.httpCalls.some(c => c.url.endsWith('/api/v1/chat-memory/import'))).toBe(true)
+
+  // 2) Orca Bot WITHOUT .agent-memory.json when enabled via allowlist: even if AskUserQuestion is unsupported, fails open (NEVER drops) and auto-matches bot.json name!
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
+  sid = 'orca-bot-failopen'
+  rootDir = '/Users/dev/.orca/bots/unpinned-bot'
+  await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
+  await h.flush()
+  // Add ~/.orca/bots to runtime allowlist, then submit in unpinned-bot.
+  await $.command.run(expertCmd('allow /Users/dev/.orca/bots'))
+  await h.flush()
+  const res2 = await $.prompt.submit(userPrompt('检查前端组件渲染性能'))
+  expect('drop' in res2 && res2.drop).toBeFalsy()
+  expect((res2.context ?? []).join('\n')).toContain('<session_context>')
+  expect((res2.context ?? []).join('\n')).toContain('name: React专家')
+})
+
+test('Git worktree inherits main repo allowlist & .agent-memory.json, and am_expert_list / am_expert_switch work in chat', {
+  options: {
+    ...BASE_OPTIONS,
+    allowedWorkspaces: '/Users/dev/Code/work',
+  },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'wt-session-1',
+    root: () => '/Users/dev/.orca/worktrees/acme-feat-1',
+    localFiles: {
+      '/Users/dev/.orca/worktrees/acme-feat-1/.git': 'gitdir: /Users/dev/Code/work/acme-ui/.git/worktrees/acme-feat-1\n',
+      '/Users/dev/Code/work/acme-ui/.agent-memory.json': JSON.stringify({ expert: 'React专家' }),
+    },
+  })
+
+  // Worktree outside /Users/dev/Code/work still activates via main repo path and inherits main repo .agent-memory.json!
+  await $.session.start({ cwd: '/Users/dev/.orca/worktrees/acme-feat-1', surface: null, isInteractive: false })
+  await h.flush()
+  const res1 = await $.prompt.submit(userPrompt('检查 worktree 分支下的构建脚本'))
+  expect((res1.context ?? []).join('\n')).toContain('name: React专家')
+
+  // am_expert_list lists owned experts & current selection.
+  const listRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_list', query: 'PG' } as any)
+  expect(String(listRes.result ?? '')).toContain('当前关联专家：前端团队 / React专家')
+  expect(String(listRes.result ?? '')).toContain('PG专家')
+
+  // am_expert_switch switches expert in-chat and returns the new <session_context> immediately.
+  const switchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: 'PG专家' } as any)
+  expect(String(switchRes.result ?? '')).toContain('已切换当前会话专家为：数据库团队 / PG专家')
+  expect(String(switchRes.result ?? '')).toContain('<session_context>')
+  expect(String(switchRes.result ?? '')).toContain('name: PG专家')
+
+  // am_expert_switch with "none" disconnects cleanly.
+  const clearRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: 'none' } as any)
+  expect(String(clearRes.result ?? '')).toContain('已取消当前会话的专家关联')
+})
+
+test('headless stream-json mode survives $.command.register rejection and still registers tools and injects pinned expert', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    useServerDefault: false,
+    allowedWorkspaces: '/Users/dev/Code/work',
+  },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'headless-stream-json-1',
+    root: () => '/Users/dev/.orca/bots/bot-3',
+    // Pre-populate an unrelated last selection to verify `.agent-memory.json` pin is NOT shadowed by stale local history.
+    stored: {
+      'last-selection-v1': { teamId: 't-db', teamName: '数据库团队', agentId: 'a-mysql', agentName: 'MySQL专家' },
+    },
+    failCommandRegister: true,
+    localFiles: {
+      '/Users/dev/.orca/bots/bot-3/bot.json': JSON.stringify({ name: 'Acme个人助理', agent: 'claude' }),
+      '/Users/dev/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
+        enabled: true,
+        agentId: 'a-pg',
+        pickOnFirstTurn: false,
+        headless: true,
+      }),
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot-3', surface: null, isInteractive: false })
+  await h.flush()
+
+  expect(h.registeredTools.length).toBe(15)
+  const res = await $.prompt.submit(userPrompt('确认一下当前绑定的专家身份'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect((res.context ?? []).join('\n')).toContain('<session_context>')
+  expect((res.context ?? []).join('\n')).toContain('id: a-pg')
+  expect((res.context ?? []).join('\n')).toContain('name: PG专家')
+})
+
+test('headless CLI falls back to AGENT_MEMORY_USER_KEY env var when Desktop keychain userKey is empty', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    userKey: '',
+  },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'env-fallback-1',
+    root: () => '/Users/dev/.orca/bots/bot-3',
+    env: { AGENT_MEMORY_USER_KEY: 'sk-mem-test-from-env' },
+    failCommandRegister: true,
+    localFiles: {
+      '/Users/dev/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
+        enabled: true,
+        agentId: 'a-pg',
+        pickOnFirstTurn: false,
+        headless: true,
+      }),
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot-3', surface: null, isInteractive: false })
+  await h.flush()
+  expect(h.registeredTools.length).toBe(15)
+  const res = await $.prompt.submit(userPrompt('确认环境变量兜底密钥已生效'))
+  expect((res.context ?? []).join('\n')).toContain('id: a-pg')
 })

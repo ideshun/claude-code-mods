@@ -182,6 +182,7 @@ export async function loadPersistedState(
   $: StoreHost,
   sessionId: string,
   workspaceKey = '',
+  fallbackWorkspaceKey = '',
 ): Promise<PersistedSnapshot> {
   const [map, workspaceMap, rawLast, cleared, toggles, ignoredModels, allowedWorkspaces, ignoredWorkspaces] = await Promise.all([
     readSelectionsMap($),
@@ -195,7 +196,9 @@ export async function loadPersistedState(
   ])
   return {
     sessionSelection: sessionId ? (map[sessionId] ?? null) : null,
-    workspaceSelection: workspaceKey ? (workspaceMap[workspaceKey] ?? null) : null,
+    workspaceSelection: (workspaceKey ? workspaceMap[workspaceKey] : undefined) ??
+      (fallbackWorkspaceKey ? workspaceMap[fallbackWorkspaceKey] : undefined) ??
+      null,
     lastSelection: isSelection(rawLast) ? rawLast : null,
     isCleared: sessionId !== '' && cleared.includes(sessionId),
     toggles,

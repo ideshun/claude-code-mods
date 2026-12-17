@@ -222,21 +222,33 @@ export const resolveLocale = (config: AgentMemoryConfig, envLocale: string): 'zh
   return /^zh/i.test(envLocale) ? 'zh' : 'en'
 }
 
-export const effectiveFlags = (config: AgentMemoryConfig, toggles: AgentMemoryRuntimeToggles) => ({
-  useServerDefault: toggles.useServerDefault ?? config.useServerDefault,
-  projectAutoMatch: toggles.projectAutoMatch ?? config.projectAutoMatch,
-  pickOnFirstTurn: toggles.pickOnFirstTurn ?? config.pickOnFirstTurn,
-  requireMatchingBaseUrl: toggles.requireMatchingBaseUrl ?? config.requireMatchingBaseUrl,
-  injectMemory: toggles.injectMemory ?? config.injectMemory,
-  knowledgeIndex: toggles.knowledgeIndex ?? config.knowledgeIndex,
-  includeBorrowedMemories: toggles.includeBorrowedMemories ?? config.includeBorrowedMemories,
-  writeMemory: toggles.writeMemory ?? config.writeMemory,
-  skillLearning: toggles.skillLearning ?? config.skillLearning,
-  allowSkillWrite: toggles.allowSkillWrite ?? config.allowSkillWrite,
-  allowWikiWrite: toggles.allowWikiWrite ?? config.allowWikiWrite,
-  assetReflection: toggles.assetReflection ?? config.assetReflection,
-  showSelectorBar: toggles.showSelectorBar ?? config.showSelectorBar,
-})
+export const effectiveFlags = (
+  config: AgentMemoryConfig,
+  toggles: AgentMemoryRuntimeToggles,
+  localConfig?: WorkspaceLocalConfig | null,
+) => {
+  const localPinnedExpert = Boolean(localConfig?.agentId || localConfig?.expert)
+  const pickOnFirstTurn = localConfig?.pickOnFirstTurn !== undefined
+    ? localConfig.pickOnFirstTurn
+    : localPinnedExpert
+      ? false
+      : (toggles.pickOnFirstTurn ?? config.pickOnFirstTurn)
+  return {
+    useServerDefault: toggles.useServerDefault ?? config.useServerDefault,
+    projectAutoMatch: toggles.projectAutoMatch ?? config.projectAutoMatch,
+    pickOnFirstTurn,
+    requireMatchingBaseUrl: toggles.requireMatchingBaseUrl ?? config.requireMatchingBaseUrl,
+    injectMemory: localConfig?.injectMemory ?? toggles.injectMemory ?? config.injectMemory,
+    knowledgeIndex: toggles.knowledgeIndex ?? config.knowledgeIndex,
+    includeBorrowedMemories: toggles.includeBorrowedMemories ?? config.includeBorrowedMemories,
+    writeMemory: localConfig?.writeMemory ?? toggles.writeMemory ?? config.writeMemory,
+    skillLearning: toggles.skillLearning ?? config.skillLearning,
+    allowSkillWrite: toggles.allowSkillWrite ?? config.allowSkillWrite,
+    allowWikiWrite: toggles.allowWikiWrite ?? config.allowWikiWrite,
+    assetReflection: toggles.assetReflection ?? config.assetReflection,
+    showSelectorBar: toggles.showSelectorBar ?? config.showSelectorBar,
+  }
+}
 
 const isLoopbackHost = (host: string) => host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
 
@@ -289,22 +301,119 @@ export const hostsMatch = (hostA: string, hostB: string): boolean => {
 
 export const normalizeModelId = (modelId: string) => modelId.trim().toLowerCase().replace(/\[[^\]]+\]$/, '')
 
+export type WorkspaceLocalConfig = {
+  /** Explicitly enable or disable Agent Memory for this workspace/bot (`true` bypasses global allowlist; `false` disables like ignorelist). */
+  enabled?: boolean
+  /** Pin this workspace/bot to a specific expert by name or ID. */
+  expert?: string
+  /** Optional explicit agentId (takes precedence over `expert`). */
+  agentId?: string
+  /** Optional teamId or team name to narrow expert lookup. */
+  teamId?: string
+  team?: string
+  /** Override `pickOnFirstTurn` for this workspace/bot. */
+  pickOnFirstTurn?: boolean
+  /** Override `injectMemory` for this workspace/bot. */
+  injectMemory?: boolean
+  /** Override `writeMemory` for this workspace/bot. */
+  writeMemory?: boolean
+  /** Mark this workspace as a headless / third-party chat host (fail-open if `$.ui.ask` is unsupported). */
+  headless?: boolean
+}
+
+export const parseWorkspaceLocalConfig = (raw: string): WorkspaceLocalConfig | null => {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const rec = parsed as Record<string, unknown>
+    const str = (...keys: string[]) => {
+      for (const k of keys) {
+        if (typeof rec[k] === 'string' && rec[k].trim() !== '') return rec[k].trim()
+      }
+      return undefined
+    }
+    const bool = (...keys: string[]) => {
+      for (const k of keys) {
+        if (typeof rec[k] === 'boolean') return rec[k]
+      }
+      return undefined
+    }
+    const out: WorkspaceLocalConfig = {}
+    const enabled = bool('enabled')
+    if (enabled !== undefined) out.enabled = enabled
+    const expert = str('expert', 'agentName', 'agent_name', 'agent')
+    if (expert !== undefined) out.expert = expert
+    const agentId = str('agentId', 'agent_id')
+    if (agentId !== undefined) out.agentId = agentId
+    const teamId = str('teamId', 'team_id')
+    if (teamId !== undefined) out.teamId = teamId
+    const team = str('team', 'teamName', 'team_name')
+    if (team !== undefined) out.team = team
+    const pickOnFirstTurn = bool('pickOnFirstTurn', 'pick_on_first_turn')
+    if (pickOnFirstTurn !== undefined) out.pickOnFirstTurn = pickOnFirstTurn
+    const injectMemory = bool('injectMemory', 'inject_memory')
+    if (injectMemory !== undefined) out.injectMemory = injectMemory
+    const writeMemory = bool('writeMemory', 'write_memory')
+    if (writeMemory !== undefined) out.writeMemory = writeMemory
+    const headless = bool('headless')
+    if (headless !== undefined) out.headless = headless
+    return Object.keys(out).length > 0 ? out : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolve the main repository path from a Git worktree `.git` file (`gitdir: .../.git/worktrees/<name>`).
+ * Returns `""` if not a linked worktree.
+ */
+export const resolveWorktreeMainRepo = (workspacePath: string, dotGitContent: string): string => {
+  const match = dotGitContent.match(/^\s*gitdir:\s*(.+?)\s*$/im)
+  if (!match?.[1]) return ''
+  let gitDir = match[1].trim().replace(/\\/g, '/')
+  if (gitDir === '') return ''
+  if (!gitDir.startsWith('/') && !/^[a-zA-Z]:\//.test(gitDir)) {
+    const base = normalizeWorkspaceRule(workspacePath)
+    if (base === '') return ''
+    const parts = base.split('/').filter(Boolean)
+    const leadingSlash = base.startsWith('/')
+    for (const seg of gitDir.split('/')) {
+      if (seg === '' || seg === '.') continue
+      if (seg === '..') {
+        if (parts.length > 0) parts.pop()
+      } else {
+        parts.push(seg)
+      }
+    }
+    gitDir = `${leadingSlash ? '/' : ''}${parts.join('/')}`
+  }
+  const wtMatch = gitDir.replace(/\/+$/, '').match(/^(.*)\/\.git\/worktrees\/[^/]+$/i)
+  if (!wtMatch?.[1]) return ''
+  return normalizeWorkspaceRule(wtMatch[1])
+}
+
 export type ActivationContext = {
   workspacePath?: string
+  fallbackWorkspacePath?: string
   homeDir?: string
   allowedWorkspaces?: readonly string[]
   ignoredWorkspaces?: readonly string[]
+  localEnabled?: boolean
 }
 
 /**
  * Workspace & Model activation evaluation:
- * 1. Workspace ignorelist (config + runtime) -> ALWAYS wins; hidden & no Memory Hub calls.
- * 2. Workspace allowlist (config + runtime) -> when non-empty, ONLY matching workspaces are active.
+ * 1. Workspace `.agent-memory.json` with `enabled: false` -> disabled.
+ * 2. Workspace ignorelist (config + runtime) -> ALWAYS wins; hidden & no Memory Hub calls.
+ * 3. Workspace allowlist (config + runtime) -> when non-empty (and not explicitly `localEnabled: true`),
+ *    ONLY matching workspaces (or their Git worktree main repo) are active.
  *    When empty, all non-ignored workspaces are active by default.
- * 3. If the active model is in the persisted `ignoredModels` list -> hidden.
- * 4. If the active model (ID or label) matches any pattern in `ignoreModelPatterns` -> hidden.
- * 5. Optional strict direct-mode check (`requireMatchingBaseUrl`).
- * 6. Otherwise -> active (card shown).
+ * 4. If the active model is in the persisted `ignoredModels` list -> hidden.
+ * 5. If the active model (ID or label) matches any pattern in `ignoreModelPatterns` -> hidden.
+ * 6. Optional strict direct-mode check (`requireMatchingBaseUrl`).
+ * 7. Otherwise -> active (card shown).
  */
 export const evaluateActivation = (
   config: AgentMemoryConfig,
@@ -315,14 +424,20 @@ export const evaluateActivation = (
   ignoredModels: readonly string[] = [],
   wsCtx?: ActivationContext,
 ): ActivationResult => {
+  if (wsCtx?.localEnabled === false) {
+    return { active: false, ignoredBy: 'workspace-ignored', reason: 'local-config:disabled' }
+  }
+
   const workspacePath = (wsCtx?.workspacePath ?? '').trim()
+  const fallbackWorkspacePath = (wsCtx?.fallbackWorkspacePath ?? '').trim()
+  const candidatePaths = [workspacePath, fallbackWorkspacePath].filter((p, idx, arr) => p !== '' && arr.indexOf(p) === idx)
   const homeDir = (wsCtx?.homeDir ?? '').trim()
   const combinedIgnoredWs = [
     ...config.ignoredWorkspaces,
     ...(wsCtx?.ignoredWorkspaces ?? []),
   ]
   for (const rule of combinedIgnoredWs) {
-    if (matchWorkspaceRule(workspacePath, rule, homeDir)) {
+    if (candidatePaths.some(path => matchWorkspaceRule(path, rule, homeDir))) {
       return { active: false, ignoredBy: 'workspace-ignored', reason: `workspace-ignored:${rule}` }
     }
   }
@@ -331,8 +446,8 @@ export const evaluateActivation = (
     ...config.allowedWorkspaces,
     ...(wsCtx?.allowedWorkspaces ?? []),
   ]
-  if (combinedAllowedWs.length > 0) {
-    const allowed = combinedAllowedWs.some(rule => matchWorkspaceRule(workspacePath, rule, homeDir))
+  if (combinedAllowedWs.length > 0 && wsCtx?.localEnabled !== true) {
+    const allowed = combinedAllowedWs.some(rule => candidatePaths.some(path => matchWorkspaceRule(path, rule, homeDir)))
     if (!allowed) {
       return {
         active: false,
