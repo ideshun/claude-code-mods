@@ -188,6 +188,6 @@ tsc --project plugins/turn-timing/tsconfig.json
 - 本地有带注释 tag `turn-timing-v0.2.0`，指向孤立提交 `d2346ec`（2026-11-07，无父提交的历史根，与 main **无 merge-base**，不在 main 上，未推远程）。该提交是 turn-timing 早期一次被放弃的重写：`plugin.json` 写着 `0.2.0`，配置只有 `language`（`zh-CN`/`en`/`ja-JP`/`custom`）等 6 项，渲染挂在收起态 `ToolGroup` 活动摘要上，仅 6 个测试；与当前 0.1.x 线无继承关系，**不是已发布功能**。
 - 主干最新仍是 `0.1.5`（tag `turn-timing-v0.1.5` 在 main 上）。另：`turn-timing-v0.1.0`/`v0.1.1` 也指向其他历史重写留下的孤立根提交，`v0.1.2` 起才在 main 祖先链上。
 - 误判风险：`git tag -l 'turn-timing-*' | sort -V | tail -1` 或遍历 tag 会读到 `0.2.0` 误以为已发版；`git push --tags` 会把游离 tag 推上远程；`git log <tag>..main` 因无共同祖先会把整个 main 历史算成差异。`git describe` 从 main 不经过该 tag，发版脚本以 `plugin.json` 为准。
-- 处理：版本以 `plugins/turn-timing/.claude-plugin/plugin.json` 为准；发版前检查 `git tag -l 'turn-timing-*'`，不要盲目 `git push --tags`；游离 tag 的去留（本地删除或保留并注明）**需主人拍板**，决定前不要复用 `0.2.0` 版本号，也不要移动/重打任何 tag。
+- 处理：版本以 `plugins/turn-timing/.claude-plugin/plugin.json` 为准；发版前检查 `git tag -l 'turn-timing-*'`，不要盲目 `git push --tags`。**主人已于 2026-12-21 拍板：有意保留该游离 tag**——它指向孤立根提交 `d2346ec`（早期被放弃的重写，`plugin.json` 为 `0.2.0`，从未发布）；**不得删除、移动或重打**；不要执行 `git push --tags`（会把 `0.2.0` 占上远程，影响将来真正的 `0.2.0`）；不要用最高 tag 推断当前版本（当前已发布版本是 `0.1.5`）。
 
 **发版前必须确认**：`./scripts/verify.sh` 全绿；升级 `plugin.json` 版本；同步根 4 份 README 的 Release 直链；确认新 tag 不与现有 tag（尤其 `turn-timing-v0.2.0`）冲突；按 README 做干净 marketplace 检出 + 新 Desktop 会话两轮实机验收；隐私扫描（无真实团队/专家名、私网 IP、真实用户路径）；tag 与 Release 格式对齐上一版。
