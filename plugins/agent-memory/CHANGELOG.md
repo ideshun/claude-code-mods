@@ -2,6 +2,19 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.4] - 2026-12-21
+
+### Added
+- **Cross-identity workspace rule merging**: Claude Desktop loads the plugin under its own `agent-memory@inline` install identity while CLI / Orca use the marketplace identity, and each identity reads a separate `pluginConfigs` entry in `settings.json`. At session start the plugin parses the user-level `settings.json` and merges `allowedWorkspaces` / `ignoredWorkspaces` from **all** `agent-memory@*` identities (union), so rules written in any host's plugin Settings UI apply consistently across every host.
+- **Visible workspace rejection reasons in the Diagnostics pane**: `workspace-not-allowed` / `workspace-ignored` / local `.agent-memory.json` disabled now show a friendly explanation including the active allowlist instead of a raw reason code.
+- **Flight-recorder diagnostics**: session init state, `prompt.submit` decisions, first-turn `$.ui.ask` results and rejections, and every `AbovePrompt` render verdict are appended to `~/.agent-memory-debug.log` (no secrets) to make "card never appears" issues diagnosable from a single session.
+
+### Fixed
+- **Claude Desktop spare-workspace misjudgment (root cause of "card disappears once an allowlist is set")**: Desktop 3p sessions boot inside `~/.claude/spares/spare-*` and relocate to the real project directory afterwards; both `session.root()` and the `session.start` cwd point at the spare during that window, so any non-empty allowlist silently rejected every real project directory in Desktop while CLI kept working and the pane later showed "active". Spare paths are now ignored in favor of the real cwd, and a stale workspace key self-recovers via `$.session.cwd()` on timers, `session.attach`, `prompt.change` (typing), `prompt.submit` / `prompt.compose`, and every `AbovePrompt` render, then re-evaluates activation and re-renders the card.
+- **Cold-start race protection**: a first message sent within the first seconds of a brand-new session (measured ~2s in Desktop) could arrive before `session.start` initialization finished, silently skipping the first-turn confirmation and all injection. `prompt.submit` / `prompt.compose` now wait for basic init state with an 8s fallback.
+- **Allowlist / ignorelist input tolerance**: full-width Chinese separators (`,`, `;`), paired quotes (half/full-width, single/double), and trailing full-width punctuation no longer collapse into one broken rule that silently blocks every workspace; `dir/*` and `dir/**` now match the `dir` root itself.
+- **Selector bar overflow with long CJK names**: Team / Expert trigger texts are truncated by display width (CJK characters count as 2 monospace cells), so long Chinese names no longer push the Memory / Assets / Refresh / Panel buttons out of view.
+
 ## [1.0.3] - 2026-12-17
 
 ### Added

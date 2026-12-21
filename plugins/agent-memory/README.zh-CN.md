@@ -21,6 +21,7 @@
   - 支持通过 `AGENT_MEMORY_HUB_URL`、`AGENT_MEMORY_USER_KEY`、`AGENT_MEMORY_INSTANCE_ID` 环境变量兜底鉴权，适配无法共享桌面端 Keychain 的无头 CLI / Bot 场景。
 - **工作空间启用 / 忽略清单（黑白名单）**：
   - 支持通过插件设置（`allowedWorkspaces` / `ignoredWorkspaces`）、侧边面板「诊断与开关」目录选择器或 `/expert allow` / `/expert ignore-dir` 按目录/路径/通配符精细控制是否启用 Memory Hub 与显示卡片；忽略清单始终优先于启用清单。
+  - 解析容错：自动识别全角分隔符（`，`、`、`、`；`）与成对引号；`dir/*` 同时匹配 `dir` 根目录及其子目录；任一安装身份（Claude Desktop 的 `agent-memory@inline`、CLI / Orca 的 marketplace 身份）下配置的规则会自动合并、在所有宿主下一致生效。
 - **首轮即生效的多层记忆与资产上下文注入**：
   - 自动注入 `<session_context>`（团队、专家、当前 `[Task]`）、`L3` 核心人设、`L2` 场景索引、最多 2 个只读**借用共享记忆**（`<borrowed_memory>`）、**Wiki & Code-Graph 静态目录**（`<knowledge_tools>`）、绑定 **Skills 目录**（`<agent-memory-skills>`）及可选**资产自评反思引导**（`<asset_reflection>`）。
   - 每轮通过隐藏上下文通道（`e.context`）动态召回 `L1`（及可选 `L0`）记忆，不污染聊天气泡、不破坏 Prompt Cache；首轮未触发 `prompt.compose` 时也会立即在 `prompt.submit` 注入专家画像，`/compact` 压缩后自动重注。
@@ -152,8 +153,8 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | 配置键 | Settings 界面名称 | 类型 / 取值范围 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `showSelectorBar` | Show selector bar above prompt | boolean *（支持面板即时切换）* | `true` | 是否在输入框正上方展示团队 / 专家选择栏（`AbovePrompt`）。 |
-| `allowedWorkspaces` | Enabled workspaces / directories (allowlist) | string（`,` / `;` / 换行分隔） | `""` | 工作空间启用清单（白名单），支持绝对路径（自动覆盖子目录）、`~/`、目录名与通配符（如 `fe-*`）。留空默认全部工作空间启用；配置后仅匹配目录走 Memory Hub 并显示卡片。可在侧边面板实时增删。 |
-| `ignoredWorkspaces` | Ignored workspaces / directories (blocklist) | string（`,` / `;` / 换行分隔） | `""` | 工作空间忽略清单（黑名单），命中目录完全停用（不请求 Hub、不注入、不写回、不显示卡片）。**始终优先于启用清单**；可在侧边面板实时增删。 |
+| `allowedWorkspaces` | Enabled workspaces / directories (allowlist) | string（`,` / `;` / 换行 / 全角 `，` `、` `；` 分隔） | `""` | 工作空间启用清单（白名单），支持绝对路径（自动覆盖子目录）、`~/`、目录名与通配符（如 `fe-*`、`dir/*` 同时匹配 `dir` 根目录）；成对引号自动剥离。留空默认全部工作空间启用；配置后仅匹配目录走 Memory Hub 并显示卡片。可在侧边面板实时增删。 |
+| `ignoredWorkspaces` | Ignored workspaces / directories (blocklist) | string（`,` / `;` / 换行 / 全角 `，` `、` `；` 分隔） | `""` | 工作空间忽略清单（黑名单），命中目录完全停用（不请求 Hub、不注入、不写回、不显示卡片）。**始终优先于启用清单**；可在侧边面板实时增删。 |
 | `ignoreModelPatterns` | Ignored models (blacklist) | string（`,` / `;` / 换行分隔） | `""` | 模型黑名单（支持模型 ID、前缀如 `deepseek/`、`auto/` 或标签关键词）。留空默认对所有模型生效；也可通过 `/expert ignore` 按单个模型快速屏蔽。 |
 | `requireMatchingBaseUrl` | Require ANTHROPIC_BASE_URL domain match (direct mode) | boolean *（支持面板即时切换）* | `false` | 可选直连域名校验：当 `ANTHROPIC_BASE_URL` 为非本机地址且域名与 `hubUrl` 不一致时自动隐藏插件；经本机网关（`127.0.0.1` / `localhost`）代理时自动回退到黑名单策略。 |
 | `language` | Language | `"Auto"` \| `"中文"` \| `"English"` | `"Auto"` | 顶栏、侧边面板与命令输出语言。`Auto` 读取 `LC_ALL` / `LC_MESSAGES` / `LANG`（macOS 桌面端未带 `zh` 环境变量时默认英文，可手动固定为 `中文`）。 |
