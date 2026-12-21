@@ -125,3 +125,69 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 - Desktop 插件管理界面显示的版本号来自 marketplace 元数据，与运行代码一致（每次新会话进程取最新安装）；"Restart to apply" 提示指需新开会话。
 - GitHub 远程 marketplace（仓库根 `.claude-plugin/marketplace.json`）与本地镜像仓是两个安装通道，发版时两者都要顾及（远程用户靠 push + GitHub Release）。
 - 用户硬性偏好：发版 commit 必须归类合并；beta 不推远程；正式版才 push + GitHub Release。
+
+## 9. turn-timing 插件（`plugins/turn-timing/`）
+
+与 agent-memory 完全独立（无共享脚本/类型/代码依赖），仅共用仓库级 `scripts/verify.sh` 与 `.agents/` 规则。
+
+### 9.1 结构与入口
+
+```
+plugins/turn-timing/
+.claude-plugin/plugin.json   清单与版本号（当前 0.1.5）；10 个 userConfig 字段
+.claude-plugin/icon.png      插件图标（当前 plugin.json 未引用 icon 字段）
+hooks/hooks.json             只声明 modules: ["./register.tsx"]
+hooks/register.tsx           入口：全部 hook（session.start, turn.start, session.end,
+                             session.append{response}, turn.step, tool.call, turn.complete,
+                             ui.render{AssistantMessage}）
+hooks/history.ts             历史持久化（文件存储、旧 store 键迁移、maxSessions/maxTurns 裁剪）
+types/index.d.ts             Timing / TimingRow 与 PluginState['turn-timing'].rows 声明
+turn-timing.test.tsx         harness 单测（36 项）
+tsconfig.json                extends 宿主生成的 .claude-plugin/types/tsconfig.json
+README.md / README.zh-CN.md / README.en.md / README.ja-JP.md   使用与配置文档
+assets/effect.png            效果截图
+LICENSE
+```
+
+**无自定义斜杠命令、无技能、无 MCP 工具**，纯 hooks 插件。
+
+- **功能**：每次主会话回复完成后，在最终 `AssistantMessage` 文本块末尾追加一行耗时（总耗时/思考/回答/工具；`showTokens` 开启且有 usage 时再拼总量/输入/缓存命中%/输出）；仅展示，不进 transcript 与模型上下文；子代理轮次忽略。
+- **测量**：`turn.complete.durationMs` 为总耗时；`turn.step` 流式 chunk 区分思考/回答；`tool.call` 计工具墙钟时间（并发只算一次）；历史行按 message id 绑定渲染块，无 id 时用唯一文本匹配，歧义则不给该块加行。
+- **配置**（`plugin.json` 的 `userConfig`）：`language`（`Auto`/`中文`/`English`/`日本語`/`Custom`，默认 `English`，兼容旧值 `auto`/`zh-CN`/`en`/`ja-JP`/`custom`；`Auto` 读 `LC_ALL`/`LC_MESSAGES`/`LANG`）、`showTokens`（默认 `true`）、`prefix`、`totalLabel`、`thinkingLabel`、`respondingLabel`、`toolsLabel`、`maxSessions`（默认 `"20"`，`0` = 不限）、`maxTurns`（默认 `"50"`，`0` = 不限）。仅 `Custom` 且四个标签都非空时使用自定义标签。
+- **历史存储**：每条完成回复一行 JSON，位于 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turn-timing/history/<encodeURIComponent(sessionId)>=<encodeURIComponent(turnId)>.json`；`/clear` 清空当前会话；旧 `$.store` 键 `history-v1:<sessionId>` 首次读取时迁移。回答超过 1,000,000 字符时只保留计时与 message id（不存正文）；宿主无 unlink，裁剪靠写空文件。实时行状态在 `$.store` 的 `turn-timing.rows`（`shape: 'rows-10'`）。
+- **与 agent-memory 的关系**：仅共用仓库根 `scripts/verify.sh`、`.agents/` 规则与各自路径下宿主生成的 `.claude-plugin/types/`（git 忽略、不入库）。turn-timing 只存在于开发仓 `plugins/turn-timing/`，**镜像仓 `claude-plugin-agent-memory` 不含 turn-timing**；本机从 `claude-code-mods` marketplace 安装（缓存位于 `$HOME/.claude/plugins/cache/claude-code-mods/turn-timing/<version>/`）。
+
+### 9.2 验证方式
+
+- **全量**：本仓根目录 `./scripts/verify.sh`（可用 `CLAUDE_BIN`/`TSC_BIN` 覆盖二进制）。2026-12-21 实测（Claude Code 2.1.347）：turn-timing `validate --strict --profile directory` 通过、`36 pass 0 fail`、`tsc` 0 error；agent-memory `55 pass 0 fail`；脚本退出码 0。
+- **单独验证**：
+```sh
+claude plugin validate --strict --profile directory plugins/turn-timing
+claude plugin test plugins/turn-timing
+tsc --project plugins/turn-timing/tsconfig.json
+```
+- **测试独立**：`turn-timing.test.tsx` 只依赖宿主 `claude-code/testing` harness，不依赖 agent-memory；覆盖逐回复绑定、进行中不显示、中断/子代理、并发与串行工具计时、语言优先级、Token 统计、渲染追踪、历史持久化/裁剪/迁移等 36 项。
+- **类型前置**：`tsconfig.json` `extends ./.claude-plugin/types/tsconfig.json`，该目录由宿主引擎在从本地目录加载插件时生成（本机当前文件首行为 `// Written by Claude Code 2.1.317.`），不入库；`claude plugin validate` / `claude plugin test` 不会生成它（实测），缺失时 `tsc` 报 TS5083 + 一串 TS2307。
+- **Desktop 实机验收**（单测不能替代）：README 要求先递增版本号与 tag、从干净 marketplace 检出安装候选版本，在**新开的 Desktop 会话**连续验证两轮回复，并在 `update`/重装后重复验证。注：插件 README 中 `./scripts/verify.sh <已安装目录>` 的写法当前仓库脚本不读取位置参数，实际以脚本源码为准。
+
+### 9.3 发版注意事项
+
+**版本号与元数据位置（逐个列出，当前值 0.1.5）**：
+
+| 文件 | 当前值 / 说明 |
+|---|---|
+| `plugins/turn-timing/.claude-plugin/plugin.json` | `"version": "0.1.5"`（唯一版本号来源） |
+| 根 `README.md`（第 25 行）、`README.zh-CN.md`（23）、`README.en.md`（23）、`README.ja-JP.md`（23） | Plugins 表 Release 直链，当前均指 `.../releases/tag/turn-timing-v0.1.5` |
+| `.claude-plugin/marketplace.json` | turn-timing 条目无 `version` 字段（`source: ./plugins/turn-timing`）；仅描述/关键词变化时同步 |
+| `plugins/turn-timing/README*.md`（4 份） | 正文不含版本号；行为/配置变化时 4 份同步 |
+| CHANGELOG | turn-timing **没有**独立 CHANGELOG（根 `CHANGELOG.md` 属于 agent-memory） |
+
+**Tag 与 Release**：命名 `<plugin>-v<version>` → `turn-timing-vX.Y.Z`（与 `agent-memory-vX.Y.Z` 同规则；规范要求带注释 tag，注意历史上 `v0.1.2`/`v0.1.3`/`v0.1.5` 为轻量 tag），标题 `turn-timing vX.Y.Z`，正文遵循 `.agents/rules/versioning-and-release.md` 的中英双语 + `---` 分隔格式，验证行如 `Verified with 55 agent-memory tests, 36 turn-timing tests, …`（以当次实测数为准）。镜像仓不涉及 turn-timing。
+
+**当前 0.1.5 与游离 tag `turn-timing-v0.2.0` 的关系（接手必读）**：
+- 本地有带注释 tag `turn-timing-v0.2.0`，指向孤立提交 `d2346ec`（2026-11-07，无父提交的历史根，与 main **无 merge-base**，不在 main 上，未推远程）。该提交是 turn-timing 早期一次被放弃的重写：`plugin.json` 写着 `0.2.0`，配置只有 `language`（`zh-CN`/`en`/`ja-JP`/`custom`）等 6 项，渲染挂在收起态 `ToolGroup` 活动摘要上，仅 6 个测试；与当前 0.1.x 线无继承关系，**不是已发布功能**。
+- 主干最新仍是 `0.1.5`（tag `turn-timing-v0.1.5` 在 main 上）。另：`turn-timing-v0.1.0`/`v0.1.1` 也指向其他历史重写留下的孤立根提交，`v0.1.2` 起才在 main 祖先链上。
+- 误判风险：`git tag -l 'turn-timing-*' | sort -V | tail -1` 或遍历 tag 会读到 `0.2.0` 误以为已发版；`git push --tags` 会把游离 tag 推上远程；`git log <tag>..main` 因无共同祖先会把整个 main 历史算成差异。`git describe` 从 main 不经过该 tag，发版脚本以 `plugin.json` 为准。
+- 处理：版本以 `plugins/turn-timing/.claude-plugin/plugin.json` 为准；发版前检查 `git tag -l 'turn-timing-*'`，不要盲目 `git push --tags`；游离 tag 的去留（本地删除或保留并注明）**需主人拍板**，决定前不要复用 `0.2.0` 版本号，也不要移动/重打任何 tag。
+
+**发版前必须确认**：`./scripts/verify.sh` 全绿；升级 `plugin.json` 版本；同步根 4 份 README 的 Release 直链；确认新 tag 不与现有 tag（尤其 `turn-timing-v0.2.0`）冲突；按 README 做干净 marketplace 检出 + 新 Desktop 会话两轮实机验收；隐私扫描（无真实团队/专家名、私网 IP、真实用户路径）；tag 与 Release 格式对齐上一版。
