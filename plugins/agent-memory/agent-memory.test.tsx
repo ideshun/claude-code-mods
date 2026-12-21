@@ -1173,7 +1173,7 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
   })
 
   // 1) Opening a new session in fe-acme-base-rbac automatically picks rbac 前端专家 (even over server default).
-  await $.session.start({ cwd: '/Users/dev/Code/fe-acme-base-rbac', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/fe-acme-base-rbac', surface: 'desktop', isInteractive: true })
   await h.flush()
   const rbacStatus = await $.command.run(expertCmd('status'))
   expect(rbacStatus.text).toContain('数据库团队 / rbac 前端专家')
@@ -1181,7 +1181,7 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
 
   // 2) Opening a new session in acme-ui exact-matches acme-ui.
   sid = 'proj-sess-2'
-  await $.session.start({ cwd: '/Users/dev/Code/acme-ui', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/acme-ui', surface: 'desktop', isInteractive: true })
   await h.flush()
   const uiStatus = await $.command.run(expertCmd('status'))
   expect(uiStatus.text).toContain('数据库团队 / acme-ui')
@@ -1190,7 +1190,7 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
   await $.command.run(expertCmd('use PG专家'))
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'proj-sess-3'
-  await $.session.start({ cwd: '/Users/dev/Code/acme-ui', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/acme-ui', surface: 'desktop', isInteractive: true })
   await h.flush()
   const rememberedStatus = await $.command.run(expertCmd('status'))
   expect(rememberedStatus.text).toContain('数据库团队 / PG专家')
@@ -1198,7 +1198,7 @@ test('projectAutoMatch matches expert by workspace directory name and remembers 
 
   // 4) Opening a generic Work folder falls back cleanly to Agent Memory server default (React专家).
   sid = 'proj-sess-4'
-  await $.session.start({ cwd: '/Users/dev/Work', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Work', surface: 'desktop', isInteractive: true })
   await h.flush()
   const workStatus = await $.command.run(expertCmd('status'))
   expect(workStatus.text).toContain('前端团队 / React专家')
@@ -1769,15 +1769,15 @@ test('resumed session skips first-turn confirmation, while cold-start Desktop SD
 test('workspace allowlist and ignorelist control Memory Hub calls, memory injection, write-back, and AbovePrompt visibility', {
   options: {
     ...BASE_OPTIONS,
-    allowedWorkspaces: '/Users/dev/Code/work, acme-*',
-    ignoredWorkspaces: 'scratch, /Users/dev/Code/work/secret-lab',
+    allowedWorkspaces: '/Users/example/Code/work, acme-*',
+    ignoredWorkspaces: 'scratch, /Users/example/Code/work/secret-lab',
   },
 }, async ($, on) => {
   let sid = 'ws-allow-1'
   const h = setupHarness(on, { sessionId: () => sid })
 
   // 1) Unlisted workspace -> completely off (0 Hub calls, AbovePrompt hidden, no recall, no write-back).
-  await $.session.start({ cwd: '/Users/dev/Personal/notes', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Personal/notes', surface: 'desktop', isInteractive: true })
   await h.flush()
   expect(h.httpCalls.length).toBe(0)
 
@@ -1791,10 +1791,10 @@ test('workspace allowlist and ignorelist control Memory Hub calls, memory inject
   await h.flush()
   expect(h.httpCalls.length).toBe(0)
 
-  // 2) Child repo inside allowlisted parent (/Users/dev/Code/work/repo-a) -> active!
+  // 2) Child repo inside allowlisted parent (/Users/example/Code/work/repo-a) -> active!
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'ws-allow-2'
-  await $.session.start({ cwd: '/Users/dev/Code/work/repo-a', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/work/repo-a', surface: 'desktop', isInteractive: true })
   await h.flush()
   expect(h.httpCalls.length).toBeGreaterThan(0)
 
@@ -1805,11 +1805,11 @@ test('workspace allowlist and ignorelist control Memory Hub calls, memory inject
   const allowedSubmit = await $.prompt.submit(userPrompt('检查部署流水线脚本'))
   expect((allowedSubmit.context ?? []).join('\n')).toContain('<session_context>')
 
-  // 3) Ignorelist wins over allowlist (/Users/dev/Code/work/scratch matches both -> MUST stay off!).
+  // 3) Ignorelist wins over allowlist (/Users/example/Code/work/scratch matches both -> MUST stay off!).
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'ws-ignore-wins'
   const callsBeforeIgnore = h.httpCalls.length
-  await $.session.start({ cwd: '/Users/dev/Code/work/scratch', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/work/scratch', surface: 'desktop', isInteractive: true })
   await h.flush()
   expect(h.httpCalls.length).toBe(callsBeforeIgnore)
 
@@ -1820,7 +1820,7 @@ test('workspace allowlist and ignorelist control Memory Hub calls, memory inject
   // 4) Wildcard match in allowlist (acme-ui) -> active!
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'ws-wildcard'
-  await $.session.start({ cwd: '/Users/dev/Projects/acme-ui', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Projects/acme-ui', surface: 'desktop', isInteractive: true })
   await h.flush()
   const barWild = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
   expect(await barWild.find({ key: 'am:team' })).toBeDefined()
@@ -1831,7 +1831,7 @@ test('runtime workspace allow/ignore via /expert commands and Diagnostics Pane t
   options: BASE_OPTIONS,
 }, async ($, on) => {
   const h = setupHarness(on)
-  await $.session.start({ cwd: '/Users/dev/Code/team-a/web-app', surface: 'desktop', isInteractive: true })
+  await $.session.start({ cwd: '/Users/example/Code/team-a/web-app', surface: 'desktop', isInteractive: true })
   await h.flush()
 
   // Initially empty allowlist -> active by default.
@@ -1860,7 +1860,7 @@ test('runtime workspace allow/ignore via /expert commands and Diagnostics Pane t
   await bar3.unmount()
 
   const wsStatus = await $.command.run(expertCmd('workspace'))
-  expect(wsStatus.text).toContain('/Users/dev/Code/team-a/web-app')
+  expect(wsStatus.text).toContain('/Users/example/Code/team-a/web-app')
   expect(wsStatus.text).toContain('已启用')
 
   // /expert unallow all clears runtime allowlist back to default-all.
@@ -1964,18 +1964,18 @@ test('first-turn $.ui.ask confirms in-place in a single step with searchable bar
 test('Orca Bot .agent-memory.json pins expert silently, bypasses allowlist, and headless hosts fail open without dropping', {
   options: {
     ...DEFAULT_CONFIRM_OPTIONS,
-    allowedWorkspaces: '/Users/dev/Code/work',
+    allowedWorkspaces: '/Users/example/Code/work',
   },
 }, async ($, on) => {
   let sid = 'orca-bot-pinned'
-  let rootDir = '/Users/dev/.orca/bots/pg-bot'
+  let rootDir = '/Users/example/.orca/bots/pg-bot'
   const h = setupHarness(on, {
     sessionId: () => sid,
     root: () => rootDir,
     localFiles: {
-      '/Users/dev/.orca/bots/pg-bot/bot.json': JSON.stringify({ name: 'PG助手', agent: 'claude' }),
-      '/Users/dev/.orca/bots/pg-bot/.agent-memory.json': JSON.stringify({ enabled: true, expert: 'PG专家' }),
-      '/Users/dev/.orca/bots/unpinned-bot/bot.json': JSON.stringify({ name: 'React专家', agent: 'claude' }),
+      '/Users/example/.orca/bots/pg-bot/bot.json': JSON.stringify({ name: 'PG助手', agent: 'claude' }),
+      '/Users/example/.orca/bots/pg-bot/.agent-memory.json': JSON.stringify({ enabled: true, expert: 'PG专家' }),
+      '/Users/example/.orca/bots/unpinned-bot/bot.json': JSON.stringify({ name: 'React专家', agent: 'claude' }),
     },
   })
 
@@ -1993,11 +1993,11 @@ test('Orca Bot .agent-memory.json pins expert silently, bypasses allowlist, and 
   // 2) Orca Bot WITHOUT .agent-memory.json when enabled via allowlist: even if AskUserQuestion is unsupported, fails open (NEVER drops) and auto-matches bot.json name!
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'orca-bot-failopen'
-  rootDir = '/Users/dev/.orca/bots/unpinned-bot'
+  rootDir = '/Users/example/.orca/bots/unpinned-bot'
   await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
   await h.flush()
   // Add ~/.orca/bots to runtime allowlist, then submit in unpinned-bot.
-  await $.command.run(expertCmd('allow /Users/dev/.orca/bots'))
+  await $.command.run(expertCmd('allow /Users/example/.orca/bots'))
   await h.flush()
   const res2 = await $.prompt.submit(userPrompt('检查前端组件渲染性能'))
   expect('drop' in res2 && res2.drop).toBeFalsy()
@@ -2008,20 +2008,20 @@ test('Orca Bot .agent-memory.json pins expert silently, bypasses allowlist, and 
 test('Git worktree inherits main repo allowlist & .agent-memory.json, and am_expert_list / am_expert_switch work in chat', {
   options: {
     ...BASE_OPTIONS,
-    allowedWorkspaces: '/Users/dev/Code/work',
+    allowedWorkspaces: '/Users/example/Code/work',
   },
 }, async ($, on) => {
   const h = setupHarness(on, {
     sessionId: () => 'wt-session-1',
-    root: () => '/Users/dev/.orca/worktrees/acme-feat-1',
+    root: () => '/Users/example/.orca/worktrees/acme-feat-1',
     localFiles: {
-      '/Users/dev/.orca/worktrees/acme-feat-1/.git': 'gitdir: /Users/dev/Code/work/acme-ui/.git/worktrees/acme-feat-1\n',
-      '/Users/dev/Code/work/acme-ui/.agent-memory.json': JSON.stringify({ expert: 'React专家' }),
+      '/Users/example/.orca/worktrees/acme-feat-1/.git': 'gitdir: /Users/example/Code/work/acme-ui/.git/worktrees/acme-feat-1\n',
+      '/Users/example/Code/work/acme-ui/.agent-memory.json': JSON.stringify({ expert: 'React专家' }),
     },
   })
 
-  // Worktree outside /Users/dev/Code/work still activates via main repo path and inherits main repo .agent-memory.json!
-  await $.session.start({ cwd: '/Users/dev/.orca/worktrees/acme-feat-1', surface: null, isInteractive: false })
+  // Worktree outside /Users/example/Code/work still activates via main repo path and inherits main repo .agent-memory.json!
+  await $.session.start({ cwd: '/Users/example/.orca/worktrees/acme-feat-1', surface: null, isInteractive: false })
   await h.flush()
   const res1 = await $.prompt.submit(userPrompt('检查 worktree 分支下的构建脚本'))
   expect((res1.context ?? []).join('\n')).toContain('name: React专家')
@@ -2046,20 +2046,20 @@ test('headless stream-json mode survives $.command.register rejection and still 
   options: {
     ...DEFAULT_CONFIRM_OPTIONS,
     useServerDefault: false,
-    allowedWorkspaces: '/Users/dev/Code/work',
+    allowedWorkspaces: '/Users/example/Code/work',
   },
 }, async ($, on) => {
   const h = setupHarness(on, {
     sessionId: () => 'headless-stream-json-1',
-    root: () => '/Users/dev/.orca/bots/bot-3',
+    root: () => '/Users/example/.orca/bots/bot-3',
     // Pre-populate an unrelated last selection to verify `.agent-memory.json` pin is NOT shadowed by stale local history.
     stored: {
       'last-selection-v1': { teamId: 't-db', teamName: '数据库团队', agentId: 'a-mysql', agentName: 'MySQL专家' },
     },
     failCommandRegister: true,
     localFiles: {
-      '/Users/dev/.orca/bots/bot-3/bot.json': JSON.stringify({ name: 'Acme个人助理', agent: 'claude' }),
-      '/Users/dev/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
+      '/Users/example/.orca/bots/bot-3/bot.json': JSON.stringify({ name: 'Acme个人助理', agent: 'claude' }),
+      '/Users/example/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
         enabled: true,
         agentId: 'a-pg',
         pickOnFirstTurn: false,
@@ -2068,7 +2068,7 @@ test('headless stream-json mode survives $.command.register rejection and still 
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot-3', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/.orca/bots/bot-3', surface: null, isInteractive: false })
   await h.flush()
 
   expect(h.registeredTools.length).toBe(15)
@@ -2087,11 +2087,11 @@ test('headless CLI falls back to AGENT_MEMORY_USER_KEY env var when Desktop keyc
 }, async ($, on) => {
   const h = setupHarness(on, {
     sessionId: () => 'env-fallback-1',
-    root: () => '/Users/dev/.orca/bots/bot-3',
+    root: () => '/Users/example/.orca/bots/bot-3',
     env: { AGENT_MEMORY_USER_KEY: 'sk-mem-test-from-env' },
     failCommandRegister: true,
     localFiles: {
-      '/Users/dev/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
+      '/Users/example/.orca/bots/bot-3/.agent-memory.json': JSON.stringify({
         enabled: true,
         agentId: 'a-pg',
         pickOnFirstTurn: false,
@@ -2100,7 +2100,7 @@ test('headless CLI falls back to AGENT_MEMORY_USER_KEY env var when Desktop keyc
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot-3', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/.orca/bots/bot-3', surface: null, isInteractive: false })
   await h.flush()
   expect(h.registeredTools.length).toBe(15)
   const res = await $.prompt.submit(userPrompt('确认环境变量兜底密钥已生效'))
@@ -2111,7 +2111,7 @@ test('Orca chat host uses 4-option Ask-Only picker, supports pagination/team swi
   options: DEFAULT_CONFIRM_OPTIONS,
 }, async ($, on) => {
   let sid = 'orca-chat-1'
-  let rootDir = '/Users/dev/Code/demo-app'
+  let rootDir = '/Users/example/Code/demo-app'
   const seenQuestions: Array<{ question: string; options: string[] }> = []
   let queuedAnswers: string[] = []
 
@@ -2185,7 +2185,7 @@ test('Orca chat host uses 4-option Ask-Only picker, supports pagination/team swi
   // 2) New session in another workspace: "更多专家" -> "切换团队" -> "数据库团队" -> "下一页 (2/2)" -> "ES专家" (all in-place, ZERO drop).
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'orca-chat-2'
-  rootDir = '/Users/dev/Code/other-app'
+  rootDir = '/Users/example/Code/other-app'
   seenQuestions.length = 0
   await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
   await h.flush()
@@ -2210,7 +2210,7 @@ test('Orca chat host uses 4-option Ask-Only picker, supports pagination/team swi
   // 3) Unmatched free-text search in Orca NEVER drops; re-prompts in-place with hint, then keyword search binds directly.
   await $.session.end({ reason: 'prompt_input_exit', sessionId: sid, resume: { id: sid } })
   sid = 'orca-chat-3'
-  rootDir = '/Users/dev/Code/third-app'
+  rootDir = '/Users/example/Code/third-app'
   seenQuestions.length = 0
   await $.session.start({ cwd: rootDir, surface: null, isInteractive: false })
   await h.flush()
@@ -2386,10 +2386,10 @@ test('Ask-Only host with cached workspace recommendation still shows Retry loadi
 
   const h = setupHarness(on, {
     sessionId: () => 'orca-cached-offline-1',
-    root: () => '/Users/dev/.orca/bots/bot',
+    root: () => '/Users/example/.orca/bots/bot',
     stored: {
       'workspace-selections-v1': {
-        '/Users/dev/.orca/bots/bot': {
+        '/Users/example/.orca/bots/bot': {
           teamId: 't-db',
           teamName: '数据库团队',
           agentId: 'a-mysql',
@@ -2406,7 +2406,7 @@ test('Ask-Only host with cached workspace recommendation still shows Retry loadi
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/.orca/bots/bot', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/.orca/bots/bot', surface: null, isInteractive: false })
   await h.flush()
 
   queuedAnswers = [
@@ -2442,30 +2442,30 @@ test('workspace rules tolerate full-width separators and strip paired quotes', {
   // 中文输入法下的全角分隔符（全角逗号/顿号/全角分号）均按多条规则解析
   expect(parseWorkspaceRules('/a、/b，/c；/d')).toEqual(['/a', '/b', '/c', '/d'])
   // 单条末尾误带的顿号/全角逗号不再产生整条废规则
-  expect(parseWorkspaceRules('/Users/dev/Code/work、')).toEqual(['/Users/dev/Code/work'])
-  expect(parseWorkspaceRules('/Users/dev/Code/work，')).toEqual(['/Users/dev/Code/work'])
+  expect(parseWorkspaceRules('/Users/example/Code/work、')).toEqual(['/Users/example/Code/work'])
+  expect(parseWorkspaceRules('/Users/example/Code/work，')).toEqual(['/Users/example/Code/work'])
   // 成对半角/全角引号剥离
   expect(parseWorkspaceRules('"/a"，/b')).toEqual(['/a', '/b'])
   expect(parseWorkspaceRules('“/a”，‘/b’')).toEqual(['/a', '/b'])
   // 原有半角分隔行为不回归
   expect(parseWorkspaceRules('/a, /b\n/c;\n/d')).toEqual(['/a', '/b', '/c', '/d'])
   // 单条纯路径不受影响
-  expect(parseWorkspaceRules('/Users/dev/Code/work')).toEqual(['/Users/dev/Code/work'])
+  expect(parseWorkspaceRules('/Users/example/Code/work')).toEqual(['/Users/example/Code/work'])
 })
 
 test('workspace rule dir/* and dir/** also match the dir root itself', {
   options: BASE_OPTIONS,
 }, async () => {
-  const root = '/Users/dev/Code/work'
+  const root = '/Users/example/Code/work'
   expect(matchWorkspaceRule(root, `${root}/*`)).toBe(true)
   expect(matchWorkspaceRule(root, `${root}/**`)).toBe(true)
   // 子目录与深层目录照常匹配（回归）
   expect(matchWorkspaceRule(`${root}/sub`, `${root}/*`)).toBe(true)
   expect(matchWorkspaceRule(`${root}/sub/deep`, `${root}/**`)).toBe(true)
   // 白名单外目录仍被拒
-  expect(matchWorkspaceRule('/Users/dev/Data/Project', `${root}/*`)).toBe(false)
+  expect(matchWorkspaceRule('/Users/example/Data/Project', `${root}/*`)).toBe(false)
   // 相对路径通配规则的根目录同样生效
-  expect(matchWorkspaceRule('/Users/dev/Data/Code/work', 'Code/work/*')).toBe(true)
+  expect(matchWorkspaceRule('/Users/example/Data/Code/work', 'Code/work/*')).toBe(true)
 })
 
 test('cross-identity merge unifies allow/block lists from all agent-memory@* keys', {
@@ -2473,13 +2473,13 @@ test('cross-identity merge unifies allow/block lists from all agent-memory@* key
 }, async () => {
   const settings = JSON.stringify({
     pluginConfigs: {
-      'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work、"/Users/dev/Other"' } },
-      'agent-memory@claude-plugin-agent-memory': { options: { allowedWorkspaces: '/Users/dev/Code/proj，', ignoredWorkspaces: '/tmp/junk' } },
+      'agent-memory@inline': { options: { allowedWorkspaces: '/Users/example/Code/work、"/Users/example/Other"' } },
+      'agent-memory@claude-plugin-agent-memory': { options: { allowedWorkspaces: '/Users/example/Code/proj，', ignoredWorkspaces: '/tmp/junk' } },
       'turn-timing@claude-code-mods': { options: { allowedWorkspaces: '/not-related' } },
     },
   })
   const merged = parseCrossIdentityWorkspaceRules(settings)
-  expect(merged.allowedWorkspaces).toEqual(['/Users/dev/Code/work', '/Users/dev/Other', '/Users/dev/Code/proj'])
+  expect(merged.allowedWorkspaces).toEqual(['/Users/example/Code/work', '/Users/example/Other', '/Users/example/Code/proj'])
   expect(merged.ignoredWorkspaces).toEqual(['/tmp/junk'])
   // 空文本与非法 JSON 返回空合并，不影响宿主注入的配置
   expect(parseCrossIdentityWorkspaceRules('')).toEqual({ allowedWorkspaces: [], ignoredWorkspaces: [] })
@@ -2494,21 +2494,21 @@ test('evaluateActivation applies merged runtime rules and pane explains workspac
   const config = normalizeConfig({ ...BASE_OPTIONS, allowedWorkspaces: '' })
   // 跨身份合并结果通过 runtime 规则注入后：白名单外拒绝、白名单内通过
   const outside = evaluateActivation(config, {}, '', 'memory-deepseek/deepseek-flash[1m]', '', [], {
-    workspacePath: '/Users/dev/Data/Outside',
-    allowedWorkspaces: ['/Users/dev/Code/work'],
+    workspacePath: '/Users/example/Data/Outside',
+    allowedWorkspaces: ['/Users/example/Code/work'],
   })
   expect(outside.active).toBe(false)
   expect(outside.ignoredBy).toBe('workspace-not-allowed')
   const inside = evaluateActivation(config, {}, '', 'memory-deepseek/deepseek-flash[1m]', '', [], {
-    workspacePath: '/Users/dev/Code/work/app',
-    allowedWorkspaces: ['/Users/dev/Code/work'],
+    workspacePath: '/Users/example/Code/work/app',
+    allowedWorkspaces: ['/Users/example/Code/work'],
   })
   expect(inside.active).toBe(true)
   // Panel 文案：被拒时展示原因与生效白名单（中英）
-  const zh = explainEndpointReason('zh', outside.reason, ['/Users/dev/Code/work'])
+  const zh = explainEndpointReason('zh', outside.reason, ['/Users/example/Code/work'])
   expect(zh).toContain('当前目录不在白名单')
-  expect(zh).toContain('/Users/dev/Code/work')
-  const en = explainEndpointReason('en', outside.reason, ['/Users/dev/Code/work'])
+  expect(zh).toContain('/Users/example/Code/work')
+  const en = explainEndpointReason('en', outside.reason, ['/Users/example/Code/work'])
   expect(en).toContain('workspace not in allowlist')
   // 其他拒绝原因照常透传
   expect(explainEndpointReason('zh', 'local-config:disabled', [])).toContain('.agent-memory.json')
@@ -2519,7 +2519,7 @@ test('evaluateActivation applies merged runtime rules and pane explains workspac
 const crossIdentitySettings = JSON.stringify({
   pluginConfigs: {
     // 模拟 Claude Desktop Settings 界面写入 inline 身份的 allowlist；本实例自身 options 无任何 allowlist
-    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work' } },
+    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/example/Code/work' } },
   },
 })
 
@@ -2539,17 +2539,17 @@ test('Desktop-written inline allowlist lets an in-list workspace inject normally
 
   const h = setupHarness(on, {
     sessionId: () => 'cross-id-allow-1',
-    root: () => '/Users/dev/Code/work/proj-a',
+    root: () => '/Users/example/Code/work/proj-a',
     env: {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
-      HOME: '/Users/dev',
+      HOME: '/Users/example',
     },
     localFiles: {
-      '/Users/dev/.claude/settings.json': crossIdentitySettings,
+      '/Users/example/.claude/settings.json': crossIdentitySettings,
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/Code/work/proj-a', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/Code/work/proj-a', surface: null, isInteractive: false })
   await h.flush()
   const res = await $.prompt.submit(userPrompt('hi cross identity'))
   expect('drop' in res && res.drop).toBeFalsy()
@@ -2562,17 +2562,17 @@ test('workspace outside the Desktop-written inline allowlist is silently blocked
 }, async ($, on) => {
   const h = setupHarness(on, {
     sessionId: () => 'cross-id-block-1',
-    root: () => '/Users/dev/Data/Outside',
+    root: () => '/Users/example/Data/Outside',
     env: {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
-      HOME: '/Users/dev',
+      HOME: '/Users/example',
     },
     localFiles: {
-      '/Users/dev/.claude/settings.json': crossIdentitySettings,
+      '/Users/example/.claude/settings.json': crossIdentitySettings,
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/Data/Outside', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/Data/Outside', surface: null, isInteractive: false })
   await h.flush()
   const res = await $.prompt.submit(userPrompt('hi outside'))
   expect('drop' in res && res.drop).toBeFalsy()
@@ -2621,7 +2621,7 @@ test('cold-race: first message sent before session.start init completes still ge
 
 const spareWorkspaceSettings = JSON.stringify({
   pluginConfigs: {
-    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work' } },
+    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/example/Code/work' } },
   },
 })
 
@@ -2642,17 +2642,17 @@ test('Desktop spare workspace: session.root() returning ~/.claude/spares/spare-*
   const h = setupHarness(on, {
     sessionId: () => 'desktop-spare-1',
     // 精确复刻实测现场：Desktop 3p 会话 relocate 前 session.root() 返回内部备用工作区
-    root: () => '/Users/dev/.claude/spares/spare-7craa1',
+    root: () => '/Users/example/.claude/spares/spare-7craa1',
     env: {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
-      HOME: '/Users/dev',
+      HOME: '/Users/example',
     },
     localFiles: {
-      '/Users/dev/.claude/settings.json': spareWorkspaceSettings,
+      '/Users/example/.claude/settings.json': spareWorkspaceSettings,
     },
   })
 
-  await $.session.start({ cwd: '/Users/dev/Code/work/proj-a', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/Code/work/proj-a', surface: null, isInteractive: false })
   await h.flush()
   const res = await $.prompt.submit(userPrompt('hi spare'))
   expect('drop' in res && res.drop).toBeFalsy()
@@ -2677,22 +2677,22 @@ test('Desktop spare workspace self-recovers via session.cwd after relocate even 
   })
   // 模拟 Desktop 3p relocate：init 时 session.cwd 还在 spare，随后返回真实项目目录
   let relocated = false
-  on('session.cwd', () => ({ value: relocated ? '/Users/dev/Code/work/proj-a' : '/Users/dev/.claude/spares/spare-x' }))
+  on('session.cwd', () => ({ value: relocated ? '/Users/example/Code/work/proj-a' : '/Users/example/.claude/spares/spare-x' }))
 
   const h = setupHarness(on, {
     sessionId: () => 'desktop-spare-recover-1',
-    root: () => '/Users/dev/.claude/spares/spare-x',
+    root: () => '/Users/example/.claude/spares/spare-x',
     env: {
       CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
-      HOME: '/Users/dev',
+      HOME: '/Users/example',
     },
     localFiles: {
-      '/Users/dev/.claude/settings.json': spareWorkspaceSettings,
+      '/Users/example/.claude/settings.json': spareWorkspaceSettings,
     },
   })
 
   // init：root 与 cwd 都是 spare → workspaceKey 落在 spare、被 allowlist 拒绝（stale 标记）
-  await $.session.start({ cwd: '/Users/dev/.claude/spares/spare-x', surface: null, isInteractive: false })
+  await $.session.start({ cwd: '/Users/example/.claude/spares/spare-x', surface: null, isInteractive: false })
   await h.flush()
   // relocate 完成
   relocated = true

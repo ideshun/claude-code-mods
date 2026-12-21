@@ -84,7 +84,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
    - 镜像仓单次 release commit + push（若有远程）；
    - `marketplace update` + `plugin update`，最终 `claude plugin list` 确认版本。
 5. **提交信息**：`feat/fix/release(agent-memory): …`，一行说清行为而非文件。
-6. **隐私红线（硬性）**：任何推送到远程或发布到 GitHub Release 的内容——代码、测试、文档、release notes——**严禁出现真实团队名 / 专家名 / 用户路径（如 `/Users/<who>/Data/Code/<业务名>`）/ 内网地址**。测试与示例一律使用虚构数据（`/Users/dev/…`、`数据库团队`、`MySQL专家`、`某某公司技术平台建设项目小组` 这类）。发布前对变更文件执行：`grep -rn "<真实业务关键词>" --include="*.md" --include="*.tsx" --include="*.json" .` 清零才可推送。使用者本地 Hub 的真实团队/专家名只存在于其本机（settings/store/飞行记录仪），永远不进仓库。
+6. **隐私红线（硬性）**：任何推送到远程或发布到 GitHub Release 的内容——代码、测试、文档、release notes——**严禁出现真实团队名 / 专家名 / 用户路径（如 `/Users/<who>/Data/Code/<业务名>`）/ 内网地址**。测试与示例一律使用虚构数据（`/Users/example/…`、`数据库团队`、`MySQL专家`、`某某公司技术平台建设项目小组` 这类）。发布前对变更文件执行：`grep -rn "<真实业务关键词>" --include="*.md" --include="*.tsx" --include="*.json" .` 清零才可推送。使用者本地 Hub 的真实团队/专家名只存在于其本机（settings/store/飞行记录仪），永远不进仓库。
 
 ## 6. 验证方式
 
