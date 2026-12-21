@@ -134,7 +134,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 
 ```
 plugins/turn-timing/
-.claude-plugin/plugin.json   清单与版本号（当前 0.1.5）；10 个 userConfig 字段
+.claude-plugin/plugin.json   清单与版本号（当前 0.1.5）；9 个 userConfig 字段
 .claude-plugin/icon.png      插件图标（当前 plugin.json 未引用 icon 字段）
 hooks/hooks.json             只声明 modules: ["./register.tsx"]
 hooks/register.tsx           入口：全部 hook（session.start, turn.start, session.end,
@@ -180,7 +180,7 @@ tsc --project plugins/turn-timing/tsconfig.json
 | 根 `README.md`（第 25 行）、`README.zh-CN.md`（23）、`README.en.md`（23）、`README.ja-JP.md`（23） | Plugins 表 Release 直链，当前均指 `.../releases/tag/turn-timing-v0.1.5` |
 | `.claude-plugin/marketplace.json` | turn-timing 条目无 `version` 字段（`source: ./plugins/turn-timing`）；仅描述/关键词变化时同步 |
 | `plugins/turn-timing/README*.md`（4 份） | 正文不含版本号；行为/配置变化时 4 份同步 |
-| CHANGELOG | turn-timing **没有**独立 CHANGELOG（根 `CHANGELOG.md` 属于 agent-memory） |
+| CHANGELOG | turn-timing **没有**独立 CHANGELOG（仓库唯一的 `CHANGELOG.md` 是 `plugins/agent-memory/CHANGELOG.md`，属于 agent-memory） |
 
 **Tag 与 Release**：命名 `<plugin>-v<version>` → `turn-timing-vX.Y.Z`（与 `agent-memory-vX.Y.Z` 同规则；规范要求带注释 tag，注意历史上 `v0.1.2`/`v0.1.3`/`v0.1.5` 为轻量 tag），标题 `turn-timing vX.Y.Z`，正文遵循 `.agents/rules/versioning-and-release.md` 的中英双语 + `---` 分隔格式，验证行如 `Verified with 55 agent-memory tests, 36 turn-timing tests, …`（以当次实测数为准）。镜像仓不涉及 turn-timing。
 
