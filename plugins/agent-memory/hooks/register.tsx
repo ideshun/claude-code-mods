@@ -68,9 +68,11 @@ import {
   evaluateActivation,
   isConfigured,
   kernelBaseOf,
+  keyHintOf,
   normalizeConfig,
   normalizeModelId,
   normalizeWorkspaceRule,
+  parseCrossIdentityWorkspaceRules,
   parseWorkspaceLocalConfig,
   resolveLocale,
   resolveWorktreeMainRepo,
@@ -147,6 +149,10 @@ type Runtime = {
   currentSessionId: string
   homeDir: string
   workspaceKey: string
+  /** session.start 基础初始化（configured/active/首轮判定）完成的信号；冷启动后立即发送的消息等待它，避免首轮确认与注入被静默错过。 */
+  initReady: Promise<void> | null
+  /** workspaceKey 仍指向 Desktop 备用工作区（spare-*）时为 true，等待 relocate 后自动纠正。 */
+  workspaceKeyStale: boolean
   projectName: string
   mainWorkspaceKey: string
   mainProjectName: string
@@ -250,11 +256,102 @@ async function safeHasSessionHistory($: EngineInterface): Promise<boolean> {
 async function safeGetWorkspacePath($: EngineInterface, fallbackCwd: string): Promise<string> {
   try {
     const root = await $.session.root()
-    if (typeof root === 'string' && root.trim() !== '') return root.trim()
+    if (typeof root === 'string' && root.trim() !== '') {
+      // Claude Desktop 3p 会话先在 ~/.claude/spares/spare-* 备用工作区启动，
+      // relocate 到真实项目目录之前 session.root() 返回的是备用路径；
+      // 用它做 allowlist 匹配会误拒所有真实项目目录，命中备用路径时改用 session.start 的 cwd。
+      if (!isSpareWorkspace(root.trim())) return root.trim()
+    }
   } catch {
     // fallback to session.start e.cwd
   }
   return fallbackCwd.trim()
+}
+
+/**
+ * Claude Desktop 3p 在会话 relocate 之前，session.start 的 cwd 与 session.root() 都指向
+ * 内部备用工作区（~/.claude/spares/spare-*）。检测到该形态时标记 workspaceKey 为"陈旧"，
+ * 之后通过 $.session.cwd()（relocate 完成后返回真实项目目录）自动纠正。
+ */
+const SPARE_WS_RE = /(^|\/)\.claude\/spares\/spare-[^/]+$/
+const isSpareWorkspace = (path: string) => SPARE_WS_RE.test(path)
+
+async function refreshWorkspaceIfStale($: EngineInterface, rt: Runtime): Promise<boolean> {
+  if (!rt.workspaceKeyStale) return false
+  try {
+    const cwdNow = (await $.session.cwd()).trim()
+    if (cwdNow === '' || isSpareWorkspace(cwdNow)) return false
+    if (normalizeWorkspaceRule(cwdNow) === normalizeWorkspaceRule(rt.workspaceKey)) {
+      rt.workspaceKeyStale = false
+      return false
+    }
+    const info = normalizeWorkspacePath(cwdNow)
+    if (info.key === '') return false
+    rt.workspaceKey = info.key
+    rt.projectName = info.name
+    rt.workspaceKeyStale = false
+    const ctx = await loadWorkspaceContext($, info.key)
+    rt.mainWorkspaceKey = ctx.mainWorkspaceKey
+    rt.mainProjectName = ctx.mainProjectName
+    rt.localConfig = ctx.localConfig
+    rt.botName = ctx.botName
+    await update($, uiAtom, prev => ({ ...prev, currentWorkspace: info.key }))
+    await amDebugLog($, 'workspace-recovered', { from: 'spare', to: info.key })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Desktop 备用工作区纠正：UI 附着、草稿变化、滚轮滚动时尽快恢复真实项目目录，
+ * 覆盖"延迟定时器未执行 / relocate 晚于 4 秒"的场景（stale 时才有动作，开销可忽略）。
+ */
+async function recoverStaleWorkspace($: EngineInterface, rt: Runtime): Promise<void> {
+  if (!rt.workspaceKeyStale) return
+  if (await refreshWorkspaceIfStale($, rt)) {
+    await refreshEndpointContext($, rt, { syncIfActivated: true })
+    safeInvalidateUi($)
+  }
+}
+
+/**
+ * 冷启动竞态保护：会话刚启动时用户消息可能先于 session.start 初始化到达
+ * （实测 Desktop 冷启动 2 秒内发送的首条消息会因此被静默跳过首轮确认与注入）。
+ * 等待基础状态就绪后再处理；初始化异常未完成时最多等待 timeoutMs 兜底放行。
+ */
+async function waitForInitReady(rt: Runtime, timeoutMs = 8000): Promise<void> {
+  if (!rt.initReady) return
+  await Promise.race([
+    rt.initReady,
+    new Promise<void>(resolve => setTimeout(resolve, timeoutMs)),
+  ])
+}
+
+// ── 飞行记录仪：把激活判定与渲染事件的关键状态落盘到 ~/.agent-memory-debug.log ──
+let debugLogHome = ''
+let debugLastRenderState = ''
+const amDebugLogPath = () => `${debugLogHome.replace(/\/+$/, '')}/.agent-memory-debug.log`
+export const amDebugLog = async ($: EngineInterface, event: string, data: Record<string, unknown>): Promise<void> => {
+  try {
+    if (debugLogHome === '') return
+    if (event === 'render:AbovePrompt') {
+      const state = JSON.stringify(data)
+      if (state === debugLastRenderState) return
+      debugLastRenderState = state
+    }
+    const path = amDebugLogPath()
+    let prev = ''
+    try {
+      if (await $.fs.exists(path)) prev = await $.fs.read(path)
+    } catch {
+      prev = ''
+    }
+    const line = `${new Date().toISOString()} ${JSON.stringify({ event, ...data })}\n`
+    await $.fs.write(path, `${prev}${line}`)
+  } catch {
+    // 诊断失败不影响主流程
+  }
 }
 
 function normalizeWorkspacePath(rawPath: string): { key: string; name: string } {
@@ -1695,6 +1792,12 @@ async function askFirstTurnAssociation(
   $: EngineInterface,
   rt: Runtime,
 ): Promise<{ action: 'continue' | 'continue-auto' | 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+  await amDebugLog($, 'ask:enter', {
+    askOnlyHost: rt.askOnlyHost,
+    recommended: rt.selection?.agentName ?? null,
+    teams: rt.teams.length,
+    workspaceKey: rt.workspaceKey,
+  })
   if (rt.askOnlyHost) {
     return askFirstTurnInAskOnlyHost($, rt)
   }
@@ -1744,6 +1847,7 @@ async function askFirstTurnAssociation(
     })).trim()
   } catch (error) {
     const errText = errorMessage(error)
+    await amDebugLog($, 'ask:error', { err: errText, headlessHost: rt.headlessHost })
     try {
       $.ui.log(`agent-memory first-turn ui.ask rejected: ${errText}`, { to: 'debug' })
     } catch {
@@ -2738,6 +2842,8 @@ export const register: Register = (on, options) => {
     localSkillsCache: [],
     learnQueue: Promise.resolve(),
     syncInFlight: null,
+    initReady: null,
+    workspaceKeyStale: false,
   }
 
   // ── Session lifecycle ────────────────────────────────────────────────────
@@ -2745,12 +2851,15 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     const gen = ++rt.generation
+    let resolveInitGate!: () => void
+    rt.initReady = new Promise<void>(resolve => { resolveInitGate = resolve })
     rt.ended = false
     rt.currentSessionId = await $.session.id()
     const wsPath = await safeGetWorkspacePath($, e.cwd || '')
     const wsInfo = normalizeWorkspacePath(wsPath)
     rt.workspaceKey = wsInfo.key
     rt.projectName = wsInfo.name
+    rt.workspaceKeyStale = wsInfo.key !== '' && isSpareWorkspace(wsInfo.key)
     rt.mainWorkspaceKey = ''
     rt.mainProjectName = ''
     rt.localConfig = null
@@ -2883,8 +2992,13 @@ export const register: Register = (on, options) => {
     rt.currentBaseUrl = baseUrl
     rt.modelLabels = modelLabels
     rt.ignoredModels = persisted.ignoredModels
-    rt.allowedWorkspaces = persisted.allowedWorkspaces
-    rt.ignoredWorkspaces = persisted.ignoredWorkspaces
+    // 合并所有 agent-memory@* 安装身份（Desktop inline / marketplace 等）的工作区黑白名单，
+    // 保证任一宿主配置界面设置的规则在所有宿主下一致生效
+    const settingsHome = (homeEnv ?? '').trim().replace(/\/+$/, '')
+    const settingsText = settingsHome !== '' ? await safeReadTextFile($, `${settingsHome}/.claude/settings.json`) : ''
+    const crossIdentityRules = parseCrossIdentityWorkspaceRules(settingsText)
+    rt.allowedWorkspaces = [...new Set([...persisted.allowedWorkspaces, ...crossIdentityRules.allowedWorkspaces])]
+    rt.ignoredWorkspaces = [...new Set([...persisted.ignoredWorkspaces, ...crossIdentityRules.ignoredWorkspaces])]
     rt.knownWorkspaces = await discoverCandidateWorkspaces($, rt, persisted.knownWorkspaces)
     if (gen !== rt.generation || rt.ended) return result
     const flags = effectiveFlags(rt.config, persisted.toggles, rt.localConfig)
@@ -2924,6 +3038,52 @@ export const register: Register = (on, options) => {
 
     rt.selection = immediateSelection
     rt.activeTeamId = immediateSelection?.teamId ?? ''
+
+    // 基础初始化就绪（configured/active/首轮判定/selection 恢复均已完成）：
+    // 解除冷启动消息的等待 gate，之后到达的 prompt.submit/compose 可正常判定与注入。
+    resolveInitGate?.()
+    debugLogHome = rt.homeDir
+    await amDebugLog($, 'init-done', {
+      entrypoint: entrypoint || '(unset)',
+      cwd: rt.workspaceKey,
+      e_cwd: e.cwd || '(empty)',
+      stale: rt.workspaceKeyStale,
+      mainWorkspaceKey: rt.mainWorkspaceKey,
+      configured: rt.configured,
+      keyHint: keyHintOf(rt.config.userKey),
+      cfgAllow: rt.config.allowedWorkspaces,
+      runtimeAllow: rt.allowedWorkspaces,
+      runtimeIgnore: rt.ignoredWorkspaces,
+      active: rt.endpointActive,
+      reason: rt.endpointReason,
+      selection: rt.selection?.agentName ?? null,
+      teams: rt.teams.length,
+      firstTurnConfirmed: rt.firstTurnConfirmed,
+      hasHistory,
+      model: rt.currentModel,
+      askOnlyHost: rt.askOnlyHost,
+      localEnabled: rt.localConfig?.enabled ?? null,
+    })
+    // workspaceKey 仍指向 Desktop 备用工作区时，延迟等待 relocate 完成后自动纠正并重判定，
+    // 让开新会话数秒内卡片自行恢复，无需用户发消息触发。
+    if (rt.workspaceKeyStale) {
+      const attemptRecover = async (delayMs: number) => {
+        try {
+          await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+          if (rt.ended || gen !== rt.generation) return
+          await amDebugLog($, 'recover-attempt', { delayMs, stillStale: rt.workspaceKeyStale })
+          if (await refreshWorkspaceIfStale($, rt)) {
+            await refreshEndpointContext($, rt, { syncIfActivated: true })
+            safeInvalidateUi($)
+          }
+        } catch (error) {
+          try { await amDebugLog($, 'recover-attempt-error', { delayMs, err: errorMessage(error) }) } catch { /* ignore */ }
+          // ignore recovery failure; prompt/render paths retry
+        }
+      }
+      void attemptRecover(1500)
+      void attemptRecover(4000)
+    }
 
     await update($, togglesAtom, () => persisted.toggles)
     await update($, uiAtom, () => ({
@@ -3141,6 +3301,10 @@ export const register: Register = (on, options) => {
   // ── System prompt injection: expert identity (<session_context>), L3 core persona, L2 scene index & skills ──
 
   on('prompt.compose', async ($, e, next) => {
+    await waitForInitReady(rt)
+    if (await refreshWorkspaceIfStale($, rt)) {
+      await refreshEndpointContext($, rt, { syncIfActivated: true })
+    }
     const base = await next(e)
     if (!rt.configured || e.traits.includes('bare') || rt.sessionSkipped) return base
     const liveModel = e.model?.trim() || (await safeGetSessionModel($))
@@ -3199,6 +3363,13 @@ export const register: Register = (on, options) => {
   // ── Per-turn dynamic L1/L0 recall & Turn-1 expert profile injection ──────
 
   on('prompt.submit', async ($, e, next) => {
+    // 冷启动竞态保护：消息可能先于 session.start 初始化到达，等待基础状态就绪再判定，
+    // 避免首条消息被静默跳过首轮确认与注入。
+    await waitForInitReady(rt)
+    // Desktop 备用工作区纠正：relocate 完成后把 workspaceKey 换回真实项目目录并重判定
+    if (await refreshWorkspaceIfStale($, rt)) {
+      await refreshEndpointContext($, rt, { syncIfActivated: true })
+    }
     const originKind = e.origin?.kind ?? ''
     if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(originKind)) {
       return next(e)
@@ -3211,6 +3382,13 @@ export const register: Register = (on, options) => {
 
     const query = e.text.trim()
     if (query === '') return next(e)
+
+    await amDebugLog($, 'prompt.submit', {
+      configured: rt.configured,
+      active: isEndpointActive(rt),
+      firstTurnConfirmed: rt.firstTurnConfirmed,
+      text: query.slice(0, 30),
+    })
 
     const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
 
@@ -4112,6 +4290,16 @@ export const register: Register = (on, options) => {
 
   // ── UI rendering hooks: AbovePrompt, SessionMode, Pane ───────────────────
 
+  on('session.attach', async ($, _e, next) => {
+    await recoverStaleWorkspace($, rt)
+    return next(_e)
+  }).catch((_err, e, next) => next(e))
+
+  on('prompt.change', async ($, _e, next) => {
+    await recoverStaleWorkspace($, rt)
+    return next(_e)
+  }).catch((_err, e, next) => next(e))
+
   on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.origin.kind === 'person' && (rt.barPicker === 'team' || rt.barPicker === 'agent')) {
       const wheelStep = e.by > 0 ? 1 : e.by < 0 ? -1 : 0
@@ -4124,7 +4312,16 @@ export const register: Register = (on, options) => {
   }).catch((_, e, next) => next(e))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey || !supportsAbovePrompt(e.surface)) return next(e)
+    const renderSupport = supportsAbovePrompt(e.surface)
+    if (e.props.hasSurvey || !renderSupport) {
+      await amDebugLog($, 'render:AbovePrompt', {
+        stage: 'early-exit',
+        surface: String((e as { surface?: unknown }).surface),
+        hasSurvey: Boolean(e.props.hasSurvey),
+        supports: renderSupport,
+      })
+      return next(e)
+    }
     const [ui, catalog, health, activity, toggles] = await Promise.all([
       read($, uiAtom),
       read($, catalogAtom),
@@ -4133,10 +4330,23 @@ export const register: Register = (on, options) => {
       read($, togglesAtom),
     ])
     const flags = effectiveFlags(rt.config, toggles, rt.localConfig)
-    if (!flags.showSelectorBar || ui.sessionSkipped) return next(e)
+    if (!flags.showSelectorBar || ui.sessionSkipped) {
+      await amDebugLog($, 'render:AbovePrompt', {
+        stage: 'skipped',
+        showSelectorBar: flags.showSelectorBar,
+        sessionSkipped: ui.sessionSkipped,
+        configured: rt.configured,
+        barPicker: ui.barPicker,
+      })
+      return next(e)
+    }
 
     const liveModel = await safeGetSessionModel($)
     const effectiveModel = liveModel || ui.currentModel
+    // Desktop 备用工作区纠正：渲染前先恢复真实项目目录，保证判定与展示一致
+    if (await refreshWorkspaceIfStale($, rt)) {
+      await refreshEndpointContext($, rt, { syncIfActivated: true })
+    }
     const verdict = evaluateActivation(
       rt.config,
       toggles,
@@ -4153,6 +4363,18 @@ export const register: Register = (on, options) => {
         localEnabled: rt.localConfig?.enabled,
       },
     )
+    await amDebugLog($, 'render:AbovePrompt', {
+      stage: 'verdict',
+      surface: String((e as { surface?: unknown }).surface),
+      hasSurvey: Boolean(e.props.hasSurvey),
+      supports: supportsAbovePrompt(e.surface),
+      active: verdict.active,
+      reason: verdict.reason,
+      configured: rt.configured,
+      barPicker: ui.barPicker,
+      workspace: ui.currentWorkspace,
+      selection: catalog.selection?.agentName ?? null,
+    })
     if (rt.configured && !verdict.active) {
       return next(e)
     }

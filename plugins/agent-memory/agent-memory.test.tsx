@@ -1,6 +1,15 @@
 import type { HttpResponse, TurnCompleteInput } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
+import {
+  evaluateActivation,
+  explainEndpointReason,
+  matchWorkspaceRule,
+  normalizeConfig,
+  parseCrossIdentityWorkspaceRules,
+  parseWorkspaceRules,
+} from './hooks/config'
+import { truncateVisual, visualWidth } from './hooks/i18n'
 
 const BASE_OPTIONS = {
   hubUrl: 'http://hub.local:8125',
@@ -2423,4 +2432,296 @@ test('Ask-Only host with cached workspace recommendation still shows Retry loadi
     'Skip (Plain Session)',
   ])
   expect((res.context ?? []).join('\n')).toContain('name: PG专家')
+})
+
+// ── Workspace rule parsing & matching (cross-host reliability) ────────────
+
+test('workspace rules tolerate full-width separators and strip paired quotes', {
+  options: BASE_OPTIONS,
+}, async () => {
+  // 中文输入法下的全角分隔符（全角逗号/顿号/全角分号）均按多条规则解析
+  expect(parseWorkspaceRules('/a、/b，/c；/d')).toEqual(['/a', '/b', '/c', '/d'])
+  // 单条末尾误带的顿号/全角逗号不再产生整条废规则
+  expect(parseWorkspaceRules('/Users/dev/Code/work、')).toEqual(['/Users/dev/Code/work'])
+  expect(parseWorkspaceRules('/Users/dev/Code/work，')).toEqual(['/Users/dev/Code/work'])
+  // 成对半角/全角引号剥离
+  expect(parseWorkspaceRules('"/a"，/b')).toEqual(['/a', '/b'])
+  expect(parseWorkspaceRules('“/a”，‘/b’')).toEqual(['/a', '/b'])
+  // 原有半角分隔行为不回归
+  expect(parseWorkspaceRules('/a, /b\n/c;\n/d')).toEqual(['/a', '/b', '/c', '/d'])
+  // 单条纯路径不受影响
+  expect(parseWorkspaceRules('/Users/dev/Code/work')).toEqual(['/Users/dev/Code/work'])
+})
+
+test('workspace rule dir/* and dir/** also match the dir root itself', {
+  options: BASE_OPTIONS,
+}, async () => {
+  const root = '/Users/dev/Code/work'
+  expect(matchWorkspaceRule(root, `${root}/*`)).toBe(true)
+  expect(matchWorkspaceRule(root, `${root}/**`)).toBe(true)
+  // 子目录与深层目录照常匹配（回归）
+  expect(matchWorkspaceRule(`${root}/sub`, `${root}/*`)).toBe(true)
+  expect(matchWorkspaceRule(`${root}/sub/deep`, `${root}/**`)).toBe(true)
+  // 白名单外目录仍被拒
+  expect(matchWorkspaceRule('/Users/dev/Data/Project', `${root}/*`)).toBe(false)
+  // 相对路径通配规则的根目录同样生效
+  expect(matchWorkspaceRule('/Users/dev/Data/Code/work', 'Code/work/*')).toBe(true)
+})
+
+test('cross-identity merge unifies allow/block lists from all agent-memory@* keys', {
+  options: BASE_OPTIONS,
+}, async () => {
+  const settings = JSON.stringify({
+    pluginConfigs: {
+      'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work、"/Users/dev/Other"' } },
+      'agent-memory@claude-plugin-agent-memory': { options: { allowedWorkspaces: '/Users/dev/Code/proj，', ignoredWorkspaces: '/tmp/junk' } },
+      'turn-timing@claude-code-mods': { options: { allowedWorkspaces: '/not-related' } },
+    },
+  })
+  const merged = parseCrossIdentityWorkspaceRules(settings)
+  expect(merged.allowedWorkspaces).toEqual(['/Users/dev/Code/work', '/Users/dev/Other', '/Users/dev/Code/proj'])
+  expect(merged.ignoredWorkspaces).toEqual(['/tmp/junk'])
+  // 空文本与非法 JSON 返回空合并，不影响宿主注入的配置
+  expect(parseCrossIdentityWorkspaceRules('')).toEqual({ allowedWorkspaces: [], ignoredWorkspaces: [] })
+  expect(parseCrossIdentityWorkspaceRules('not-json')).toEqual({ allowedWorkspaces: [], ignoredWorkspaces: [] })
+  // 无 pluginConfigs 的 settings 同样安全
+  expect(parseCrossIdentityWorkspaceRules('{"env":{}}')).toEqual({ allowedWorkspaces: [], ignoredWorkspaces: [] })
+})
+
+test('evaluateActivation applies merged runtime rules and pane explains workspace rejection', {
+  options: BASE_OPTIONS,
+}, async () => {
+  const config = normalizeConfig({ ...BASE_OPTIONS, allowedWorkspaces: '' })
+  // 跨身份合并结果通过 runtime 规则注入后：白名单外拒绝、白名单内通过
+  const outside = evaluateActivation(config, {}, '', 'memory-deepseek/deepseek-flash[1m]', '', [], {
+    workspacePath: '/Users/dev/Data/Outside',
+    allowedWorkspaces: ['/Users/dev/Code/work'],
+  })
+  expect(outside.active).toBe(false)
+  expect(outside.ignoredBy).toBe('workspace-not-allowed')
+  const inside = evaluateActivation(config, {}, '', 'memory-deepseek/deepseek-flash[1m]', '', [], {
+    workspacePath: '/Users/dev/Code/work/app',
+    allowedWorkspaces: ['/Users/dev/Code/work'],
+  })
+  expect(inside.active).toBe(true)
+  // Panel 文案：被拒时展示原因与生效白名单（中英）
+  const zh = explainEndpointReason('zh', outside.reason, ['/Users/dev/Code/work'])
+  expect(zh).toContain('当前目录不在白名单')
+  expect(zh).toContain('/Users/dev/Code/work')
+  const en = explainEndpointReason('en', outside.reason, ['/Users/dev/Code/work'])
+  expect(en).toContain('workspace not in allowlist')
+  // 其他拒绝原因照常透传
+  expect(explainEndpointReason('zh', 'local-config:disabled', [])).toContain('.agent-memory.json')
+})
+
+// ── Cross-identity end-to-end (Desktop-written allowlist applies everywhere) ──
+
+const crossIdentitySettings = JSON.stringify({
+  pluginConfigs: {
+    // 模拟 Claude Desktop Settings 界面写入 inline 身份的 allowlist；本实例自身 options 无任何 allowlist
+    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work' } },
+  },
+})
+
+test('Desktop-written inline allowlist lets an in-list workspace inject normally in this host', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'cross-id-allow-1',
+    root: () => '/Users/dev/Code/work/proj-a',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      HOME: '/Users/dev',
+    },
+    localFiles: {
+      '/Users/dev/.claude/settings.json': crossIdentitySettings,
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/Code/work/proj-a', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.prompt.submit(userPrompt('hi cross identity'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  // 合并生效：白名单内的目录正常关联并注入
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+})
+
+test('workspace outside the Desktop-written inline allowlist is silently blocked with zero Hub calls', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'cross-id-block-1',
+    root: () => '/Users/dev/Data/Outside',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      HOME: '/Users/dev',
+    },
+    localFiles: {
+      '/Users/dev/.claude/settings.json': crossIdentitySettings,
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/Data/Outside', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.prompt.submit(userPrompt('hi outside'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  // 白名单外：不注入任何团队资产
+  expect((res.context ?? []).join('\n')).not.toContain('MySQL专家')
+  // 静默拒绝：不产生任何 Memory Hub 请求
+  expect(h.httpCalls.length).toBe(0)
+})
+
+test('cold-race: first message sent before session.start init completes still gets first-turn confirm and injection', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-cold-race-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      CLAUDE_AGENT_SDK_VERSION: '1.0.0',
+    },
+  })
+
+  // 模拟冷启动竞态：不等 session.start 初始化完成就立即发送首条消息（实测 Desktop 冷启动 2 秒内可达成）
+  const startPromise = $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  const res = await $.prompt.submit(userPrompt('hi race'))
+  await startPromise
+  await h.flush()
+
+  expect('drop' in res && res.drop).toBeFalsy()
+  // 竞态保护生效：首轮确认未被静默跳过，注入正常发生
+  expect(seenOptions.length).toBe(1)
+  expect(seenOptions[0]).toEqual(['关联已选资产并继续', '不关联（普通会话）'])
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+})
+
+// ── Desktop spare-workspace regression (allowlist misjudged spare paths) ──
+
+const spareWorkspaceSettings = JSON.stringify({
+  pluginConfigs: {
+    'agent-memory@inline': { options: { allowedWorkspaces: '/Users/dev/Code/work' } },
+  },
+})
+
+test('Desktop spare workspace: session.root() returning ~/.claude/spares/spare-* falls back to real cwd so allowlist passes', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-spare-1',
+    // 精确复刻实测现场：Desktop 3p 会话 relocate 前 session.root() 返回内部备用工作区
+    root: () => '/Users/dev/.claude/spares/spare-7craa1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      HOME: '/Users/dev',
+    },
+    localFiles: {
+      '/Users/dev/.claude/settings.json': spareWorkspaceSettings,
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/Code/work/proj-a', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.prompt.submit(userPrompt('hi spare'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  // spare 路径被忽略、改用真实 cwd：allowlist 匹配通过，首轮确认与注入正常发生
+  expect(seenOptions.length).toBe(1)
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+  expect(h.httpCalls.length).toBeGreaterThan(0)
+})
+
+test('Desktop spare workspace self-recovers via session.cwd after relocate even when session.start cwd was also spare', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+  // 模拟 Desktop 3p relocate：init 时 session.cwd 还在 spare，随后返回真实项目目录
+  let relocated = false
+  on('session.cwd', () => ({ value: relocated ? '/Users/dev/Code/work/proj-a' : '/Users/dev/.claude/spares/spare-x' }))
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-spare-recover-1',
+    root: () => '/Users/dev/.claude/spares/spare-x',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      HOME: '/Users/dev',
+    },
+    localFiles: {
+      '/Users/dev/.claude/settings.json': spareWorkspaceSettings,
+    },
+  })
+
+  // init：root 与 cwd 都是 spare → workspaceKey 落在 spare、被 allowlist 拒绝（stale 标记）
+  await $.session.start({ cwd: '/Users/dev/.claude/spares/spare-x', surface: null, isInteractive: false })
+  await h.flush()
+  // relocate 完成
+  relocated = true
+  const res = await $.prompt.submit(userPrompt('hi after relocate'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  // prompt.submit 纠正：workspaceKey 恢复为真实目录 → allowlist 通过 → 首轮确认与注入正常
+  expect(seenOptions.length).toBe(1)
+  expect(seenOptions[0]).toEqual(['关联已选资产并继续', '不关联（普通会话）'])
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+})
+
+// ── CJK display-width truncation (long Team/Expert names must not push buttons out) ──
+
+test('truncateVisual measures CJK display width so long Chinese names fit the selector bar', {
+  options: BASE_OPTIONS,
+}, async () => {
+  // 汉字按 2 个等宽单元计
+  expect(visualWidth('某某公司技术平台建设项目小组')).toBe(28)
+  expect(visualWidth('Team 数据库团队')).toBe(5 + 10)
+  // 超宽截断并带省略号
+  const teamText = truncateVisual('某某公司技术平台建设项目小组', 22)
+  expect(visualWidth(teamText)).toBeLessThanOrEqual(22)
+  expect(teamText).toContain('…')
+  expect(teamText.startsWith('某某公司技术')).toBe(true)
+  // 不超宽原样返回
+  expect(truncateVisual('基础设施前端工程师', 28)).toBe('基础设施前端工程师')
+  // 普通字符不受影响
+  const plainText = truncateVisual('database-team', 10)
+  expect(visualWidth(plainText)).toBeLessThanOrEqual(10)
+  expect(plainText).toContain('…')
+  expect(plainText.startsWith('database')).toBe(true)
 })
