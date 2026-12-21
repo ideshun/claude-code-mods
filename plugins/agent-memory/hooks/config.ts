@@ -1,5 +1,6 @@
 import type { PluginOptions } from 'claude-code'
 import type { AgentMemoryLayer, AgentMemoryRuntimeToggles } from '../types'
+import { msg } from './i18n'
 
 export const ALL_LAYERS: readonly AgentMemoryLayer[] = ['L0', 'L1', 'L2', 'L3']
 
@@ -78,8 +79,27 @@ export const parseLayers = (value: unknown, fallback: AgentMemoryLayer[] = ['L3'
 export const parseWorkspaceRules = (value: unknown): string[] => {
   const raw = String(value ?? '')
   return raw
-    .split(/[,\n;]+/)
-    .map(item => normalizeWorkspaceRule(item))
+    // 容错全角分隔符（全角逗号/顿号/全角分号），中文输入法下整串被当成一条废规则的高频踩坑点
+    .split(/[,，、;；\n]+/)
+    .map(item => {
+      let text = item.trim()
+      // 剥离成对引号（半角双/单引号与全角双/单引号）
+      if (text.length >= 2) {
+        const pairs: ReadonlyArray<readonly [string, string]> = [
+          ['"', '"'],
+          ["'", "'"],
+          ['\u201c', '\u201d'],
+          ['\u2018', '\u2019'],
+        ]
+        for (const [open, close] of pairs) {
+          if (text.startsWith(open) && text.endsWith(close)) {
+            text = text.slice(1, -1).trim()
+            break
+          }
+        }
+      }
+      return normalizeWorkspaceRule(text)
+    })
     .filter(item => item !== '')
 }
 
@@ -123,6 +143,15 @@ export const matchWorkspaceRule = (
       // Also allow matching relative path patterns like "code/work/*" against suffix
       if (!ruleLower.startsWith('/') && new RegExp(`(?:^|/)${escapeRegex(ruleLower).replace(/\*/g, '.*')}(?:/|$)`, 'i').test(wsLower)) {
         return true
+      }
+      // dir/* 与 dir/** 同时匹配 dir 根目录本身，与精确路径语义对齐
+      const base = ruleLower.replace(/\/\*+$/, '')
+      if (base !== ruleLower && base !== '' && base.includes('/') && !base.includes('*')) {
+        if (base.startsWith('/')) {
+          return wsLower === base || wsLower.startsWith(`${base}/`)
+        }
+        const rel = base.replace(/^\/+/, '')
+        return wsLower === rel || wsLower.endsWith(`/${rel}`) || wsLower.includes(`/${rel}/`)
       }
       return false
     }
@@ -496,4 +525,64 @@ export const evaluateActivation = (
   }
 
   return { active: true, reason: 'ok' }
+}
+
+/**
+ * 跨安装身份合并：Claude Desktop（inline 身份）与 CLI/Orca（marketplace 身份）使用不同的
+ * `agent-memory@*` pluginConfigs 键，配置互不可见。解析用户级 settings.json 文本，把所有
+ * agent-memory@* 身份的工作区黑白名单解析合并，供运行时判定取并集，保证任一宿主
+ * 配置界面的规则在所有宿主下一致生效。输入文本为空或解析失败时返回空合并。
+ */
+export const parseCrossIdentityWorkspaceRules = (
+  settingsJson: string,
+): { allowedWorkspaces: string[]; ignoredWorkspaces: string[] } => {
+  const empty = { allowedWorkspaces: [] as string[], ignoredWorkspaces: [] as string[] }
+  const text = settingsJson.trim()
+  if (text === '') return empty
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    const pluginConfigs = parsed?.pluginConfigs
+    if (!pluginConfigs || typeof pluginConfigs !== 'object') return empty
+    const allowed = new Set<string>()
+    const ignored = new Set<string>()
+    for (const [key, value] of Object.entries(pluginConfigs as Record<string, unknown>)) {
+      if (!/^agent-memory@/.test(key)) continue
+      const options = (value as { options?: Record<string, unknown> } | null)?.options
+      if (!options || typeof options !== 'object') continue
+      for (const rule of parseWorkspaceRules(options.allowedWorkspaces)) allowed.add(rule)
+      for (const rule of parseWorkspaceRules(options.ignoredWorkspaces)) ignored.add(rule)
+    }
+    return { allowedWorkspaces: [...allowed], ignoredWorkspaces: [...ignored] }
+  } catch {
+    return empty
+  }
+}
+
+/** 把 evaluateActivation 的原始拒绝原因翻译为面向用户的可读文案（Panel 显示用）。 */
+export const explainEndpointReason = (
+  locale: 'zh' | 'en',
+  reason: string,
+  activeAllowRules: readonly string[],
+): string => {
+  if (reason.startsWith('workspace-not-allowed:')) {
+    const wsPath = reason.slice('workspace-not-allowed:'.length) || '(unknown)'
+    const rules = activeAllowRules.join(locale === 'zh' ? '、' : ', ')
+    return msg(
+      locale,
+      `当前目录不在白名单（白名单：${rules || '（空）'}）：${wsPath}`,
+      `workspace not in allowlist (allowlist: ${rules || 'empty'}): ${wsPath}`,
+    )
+  }
+  if (reason.startsWith('workspace-ignored:')) {
+    const rule = reason.slice('workspace-ignored:'.length)
+    return msg(locale, `当前目录命中黑名单规则：${rule}`, `workspace matches blocklist rule: ${rule}`)
+  }
+  if (reason === 'local-config:disabled') {
+    return msg(
+      locale,
+      '本目录 .agent-memory.json 已停用（enabled: false）',
+      'disabled by .agent-memory.json in this directory (enabled: false)',
+    )
+  }
+  return reason
 }

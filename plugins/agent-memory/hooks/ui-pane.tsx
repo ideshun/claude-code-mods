@@ -14,7 +14,7 @@ import type {
   AgentMemoryTimeRange,
   AgentMemoryUiState,
 } from '../types'
-import { ALL_LAYERS, effectiveFlags, isConfigured, kernelBaseOf, keyHintOf } from './config'
+import { ALL_LAYERS, effectiveFlags, explainEndpointReason, isConfigured, kernelBaseOf, keyHintOf } from './config'
 import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
 import { matchRank } from './ui-bar'
@@ -1105,7 +1105,11 @@ export function renderAgentMemoryPane({
         <Text color={ui.endpointActive ? 'success' : 'warning'} size="caption" wrap="wrap">
           {ui.endpointActive
             ? msg(locale, '启用状态：已启用（走 Memory Hub 并显示卡片）', 'Activation status: active (Memory Hub & card enabled)')
-            : msg(locale, `启用状态：已暂停（${ui.endpointReason}）`, `Activation status: paused (${ui.endpointReason})`)}
+            : msg(
+                locale,
+                `启用状态：已暂停（${explainEndpointReason(locale, ui.endpointReason, [...config.allowedWorkspaces, ...ui.allowedWorkspaces])}）`,
+                `Activation status: paused (${explainEndpointReason('en', ui.endpointReason, [...config.allowedWorkspaces, ...ui.allowedWorkspaces])})`,
+              )}
         </Text>
         {ui.ignoredModels.length > 0 && (
           <Text dimColor size="caption" wrap="wrap">
