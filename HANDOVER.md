@@ -92,7 +92,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 
 **无头实机探测**（验证激活/注入/allowlist 端到端，模板）：
 ```sh
-/bin/bash -c 'cd <白名单内目录> && /Users/deshun/.local/bin/claude -p "Reply with exactly: ok" 2>&1 | tail -2'
+/bin/bash -c 'cd <白名单内目录> && "$HOME/.local/bin/claude" -p "Reply with exactly: ok" 2>&1 | tail -2'
 # 期望末行: > Agent Memory · Connected: <团队> / <专家>
 /bin/bash -c 'cd <白名单外目录> && …同上'   # 期望: 无 Connected 行（静默拒绝）
 ```
