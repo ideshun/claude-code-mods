@@ -13,7 +13,7 @@ import type {
 } from '../types'
 import { effectiveFlags, isConfigured } from './config'
 import type { AgentMemoryConfig } from './config'
-import { msg, truncate } from './i18n'
+import { msg, truncate, truncateVisual } from './i18n'
 
 export const NONE_AGENT_VALUE = '__none__'
 export const BAR_LIST_WINDOW = 4
@@ -188,7 +188,7 @@ export function renderAbovePromptBar({
   const rowCharBudget = Math.max(56, Math.round(e.props.bodyColumns * 1.1))
 
   const teamTriggerText = activeTeam
-    ? truncate(activeTeam.name, compact ? 12 : 22)
+    ? truncateVisual(activeTeam.name, compact ? 12 : 22)
     : ui.loading
       ? msg(locale, '加载中…', 'Loading…')
       : msg(locale, '暂无团队', 'No teams')
@@ -202,7 +202,7 @@ export function renderAbovePromptBar({
 
   // Never show def/default on the top Expert trigger button; show current/default right-aligned in dropdown rows.
   const agentTriggerText = catalog.selection
-    ? truncate(catalog.selection.agentName, compact ? 12 : 28)
+    ? truncateVisual(catalog.selection.agentName, compact ? 12 : 28)
     : msg(locale, '不使用专家', 'No expert')
 
   const dotColor = ui.error !== ''
