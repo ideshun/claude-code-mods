@@ -35,4 +35,4 @@ claude-code-mods/
 
 - 本仓库（开发仓）是唯一仓库，插件源码位于 `plugins/<插件名>/`。
 - 本机把仓库根目录 `~/Data/Project/claude-code-mods` 注册为本地 directory marketplace，`agent-memory` 与 `turn-timing` 均从 `plugins/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，无需复制文件，也无需为本地测试改版本号。
-- 旧镜像仓已不再使用，它的提交历史存放在 `~/Data/Project/_archive/merge-backup-20261222/` 下的 bundle 文件里。
+- 旧镜像仓已停用，待主人确认新安装可用后归档；它的提交历史已另存为 bundle 存档（位于主人的归档目录，不在仓库内）。

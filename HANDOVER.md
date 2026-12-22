@@ -11,7 +11,7 @@
 
 **本机安装与 beta 测试**：本机同名 marketplace 已改为开发仓本地 directory 来源（`~/Data/Project/claude-code-mods`），`turn-timing` 与 `agent-memory` 都从 `plugins/<name>/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，不需要复制同步，也不需要为本地测试改版本号。旧的 `agent-memory@claude-plugin-agent-memory` 仍处于已安装但禁用状态，待主人验证新版后再卸载；旧镜像目录 `~/Data/Project/claude-plugin-agent-memory` 暂留原位，验证通过后归档。
 
-**历史存档**：镜像仓已不再使用，它的提交历史存放在 `~/Data/Project/_archive/merge-backup-20261222/` 下的 bundle 文件里（该目录含个人配置，不属于仓库内容，不要提交）。
+**历史存档**：旧镜像仓已停用，待主人确认新安装可用后归档；它的提交历史已另存为 bundle 存档（位于主人的归档目录，不在仓库内，该目录含个人配置，不要提交）。
 
 ## 2. agent-memory 插件架构（`plugins/agent-memory/`）
 
@@ -75,7 +75,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 1. **版本号**：`MAJOR.MINOR.PATCH`（本仓插件），需要预发布标记时用 `1.0.4-beta.N`。本地从仓库根目录的本地 directory marketplace 原地加载（`plugins/<name>/`），改完代码在下次会话开始或 `/reload-plugins` 后生效，平时不推送、不打 tag、不发 Release。
 2. **本地迭代流程**：改代码 → `sh scripts/verify.sh` 全绿并如实报告命令和通过数 → 需要时更新 `plugin.json`/`CHANGELOG.md` 与 README（如涉及行为/配置变化，中英两份）→ 本地 commit → 新开会话或 `/reload-plugins` 后验证。
 3. **正式发版（仅在主人明确要求时）**：按需整理提交 → 隐私检查（按 `.agents/knowledge/verification.md` 的清单逐项核对：真实团队名、专家名、本机用户路径、内网地址、密钥）→ 提交 → 推送 → 打 tag → 发布 GitHub Release。具体如下：
-   - 按需整理提交（用户硬性要求）：必要时 `git reset --soft <上一版 release tag>` 后按语义分组重提（文件级分组即可），典型分组：大特性组 / 修复组 / UI 修复组 / `release(agent-memory): prepare vX.Y.Z docs, changelog, and manifests`；
+   - 按需整理提交（用户硬性要求）：只整理该插件上次发版之后、且尚未推送到远程的本地提交，按语义分组重提（文件级分组即可），典型分组：大特性组 / 修复组 / UI 修复组 / `release(agent-memory): prepare vX.Y.Z docs, changelog, and manifests`；已推送过的提交一律不动，不改写已发布的历史；不以 tag 作为 reset 的基准点，提交是否属于该插件按路径判断（只涉及 `plugins/<插件名>/` 以及属于该插件的文档和清单文件）；若待整理的提交与其他插件的改动混在同一次提交里，仅对该未推送提交按文件拆开重新提交；拿不准范围时不整理，保持原样提交，并在发版报告中说明；
    - `plugin.json` → 正式版本；CHANGELOG 的 beta 条目合并为正式条目；
    - 根目录 4 份 README（README.md / README.zh-CN.md / README.en.md / README.ja-JP.md）中该插件的 release 链接更新为 `[vX.Y.Z](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-vX.Y.Z)`；
    - 运行 `sh scripts/verify.sh` 全绿，并逐项完成隐私检查清单；

@@ -20,7 +20,7 @@ sh scripts/verify.sh
 只有主人明确要求正式发版、准备推送或发布 GitHub Release 时才需要走完本清单；发版前、发版后各核对一次。
 
 **发版前：**
-- [ ] 核对将要提交/推送的文件清单（`git status --short`、`git diff --cached --name-only`），确认没有误带的个人配置或备份目录（如 `~/Data/Project/_archive/merge-backup-20261222/`）。
+- [ ] 核对将要提交/推送的文件清单（`git status --short`、`git diff --cached --name-only`），确认没有误带个人配置或备份目录。
 - [ ] 无真实团队名、专家名、客户或业务项目名（测试与示例使用占位值，如 `/Users/example/…`、`数据库团队`、`MySQL专家`）。
 - [ ] 无本机用户目录路径（文档中本机路径写 `~/Data/Project/...`，测试写 `/Users/example/...`）。
 - [ ] 无内网地址（`192.168.*`、`10.*`、`172.16-31.*`）或内部域名。
