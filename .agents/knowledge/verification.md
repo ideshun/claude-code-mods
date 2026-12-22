@@ -24,16 +24,23 @@ grep -rn -E "192\.168\.|10\.[0-9]+\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.|sk-mem
 
 ## 3. 同步本地镜像并刷新本机插件
 
-```bash
-rsync -a --delete \
-  --exclude='.git' \
-  --exclude='.claude-plugin/types' \
-  --exclude='.claude-plugin/marketplace.json' \
-  --exclude='.gitignore' \
-  --exclude='scripts' \
-  plugins/agent-memory/ \
-  ../claude-plugin-agent-memory/
+用同步脚本（默认演练，只打印将要做的改动；加 `--apply` 才真正写入）。镜像仓路径可用首个位置参数或环境变量 `MIRROR_REPO_DIR` 传入，默认同级目录 `../claude-plugin-agent-memory`：
 
+```bash
+# 演练（只读）：打印将要同步/删除的条目，并校验 marketplace 条目
+sh scripts/sync-agent-memory-mirror.sh
+
+# 实际同步：保留镜像仓独有的 .claude-plugin/marketplace.json、.gitignore、scripts/verify.sh
+sh scripts/sync-agent-memory-mirror.sh --apply
+
+# 显式指定镜像仓路径（二选一）
+sh scripts/sync-agent-memory-mirror.sh --apply ~/Data/Project/claude-plugin-agent-memory
+MIRROR_REPO_DIR=~/Data/Project/claude-plugin-agent-memory sh scripts/sync-agent-memory-mirror.sh --apply
+```
+
+脚本以开发仓 `plugins/agent-memory/` 为准，删除镜像仓里多出来的插件文件；同步后只读比对开发仓与镜像仓 `.claude-plugin/marketplace.json` 中 agent-memory 条目的 `category` 与 `keywords`，不一致时打印 diff 并以非 0 退出。脚本不执行 `git add`/`commit`/`push`/`tag`，同步后手工在镜像仓检查并提交，再刷新本机插件：
+
+```bash
 claude plugin marketplace update claude-plugin-agent-memory
 claude plugin update agent-memory@claude-plugin-agent-memory
 ```

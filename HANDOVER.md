@@ -73,7 +73,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 
 1. **版本号**：`MAJOR.MINOR.PATCH`（本仓插件），beta 阶段 `1.0.4-beta.N`。beta 只更新本地（mirror + marketplace/plugin update），**不推远程、不发 GitHub Release**。
 2. **beta 流程**：改代码 → `./scripts/verify.sh` 全绿 → 改 `plugin.json`/`CHANGELOG.md`（及 README 如涉及行为/配置变化，中英两份）→ 开发仓 commit → 同步镜像仓（见下）→ `claude plugin marketplace update claude-plugin-agent-memory && claude plugin update agent-memory@claude-plugin-agent-memory`（"Restart to apply"= 需新会话生效）。
-3. **镜像仓同步**：把 `plugins/agent-memory/` 的改动文件 cp 到镜像仓对应路径（镜像仓根 = 插件目录根；注意镜像仓根**没有** register.tsx 等源文件，hooks/ 下才有）。镜像仓 beta 期可多提交，**正式发版时 reset --soft 到上一 release 同步点，压成单次 `release: sync agent-memory vX.Y.Z`**。
+3. **镜像仓同步**：用 `sh scripts/sync-agent-memory-mirror.sh`（默认演练，只打印将要做的改动；加 `--apply` 才写入镜像仓；镜像仓路径用首个参数或环境变量 `MIRROR_REPO_DIR` 传入，默认同级 `../claude-plugin-agent-memory`）。脚本以开发仓 `plugins/agent-memory/` 为准同步镜像仓根（镜像仓根 = 插件目录根，注意镜像仓根**没有** register.tsx 等源文件，hooks/ 下才有），保留镜像仓独有的 `.claude-plugin/marketplace.json`、`.gitignore`、`scripts/verify.sh`（`scripts/` 目录整体排除），其余镜像仓多余文件会被删除；同步后只读校验两份 `marketplace.json` 中 agent-memory 条目的 `category` 与 `keywords`，不一致时打印 diff 并以非 0 退出。脚本不执行 `git add`/`commit`/`push`/`tag`，同步后仍需在镜像仓手工检查并提交。镜像仓 beta 期可多提交，**正式发版时 reset --soft 到上一 release 同步点，压成单次 `release: sync agent-memory vX.Y.Z`**。
 4. **正式发版**：
    - `plugin.json` → 正式版本；CHANGELOG 的 beta 条目合并为正式条目；
    - 根目录 4 份 README（README.md / README.zh-CN.md / README.en.md / README.ja-JP.md）中该插件的 release 链接更新为 `[vX.Y.Z](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-vX.Y.Z)`；
