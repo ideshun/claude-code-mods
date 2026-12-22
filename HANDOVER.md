@@ -9,9 +9,9 @@
 |---|---|---|
 | `claude-code-mods`（本仓库） | **唯一仓库** | 所有插件的源码、测试、文档都在这里开发；远程 `github.com/ideshun/claude-code-mods`。每个插件位于 `plugins/<name>/`，仓库根携带 `.claude-plugin/marketplace.json`，同时作为远程 marketplace 和本机 directory marketplace 的清单 |
 
-**本机安装与 beta 测试**：本机同名 marketplace 已改为开发仓本地 directory 来源（`~/Data/Project/claude-code-mods`），`turn-timing` 与 `agent-memory` 都从 `plugins/<name>/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，不需要复制同步，也不需要为本地测试改版本号。旧的 `agent-memory@claude-plugin-agent-memory` 仍处于已安装但禁用状态，待主人验证新版后再卸载；旧镜像目录 `~/Data/Project/claude-plugin-agent-memory` 暂留原位，验证通过后归档。
+**本机安装与 beta 测试**：本机同名 marketplace 已改为开发仓本地 directory 来源（`~/Data/Project/claude-code-mods`），`turn-timing` 与 `agent-memory` 都从 `plugins/<name>/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，不需要复制同步，也不需要为本地测试改版本号。本机只有 `agent-memory@claude-code-mods` 一个 agent-memory 安装，从 `plugins/agent-memory/` 原地加载；旧的安装和旧 marketplace 已移除。
 
-**历史存档**：旧镜像仓已停用，待主人确认新安装可用后归档；它的提交历史已另存为 bundle 存档（位于主人的归档目录，不在仓库内，该目录含个人配置，不要提交）。
+**历史存档**：旧镜像仓已归档，不再使用；它的提交历史另存为 bundle 存档（位于主人的归档目录，不在仓库内，该目录含个人配置，不要提交）。
 
 ## 2. agent-memory 插件架构（`plugins/agent-memory/`）
 

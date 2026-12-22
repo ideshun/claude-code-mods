@@ -18,7 +18,7 @@ description: 执行 claude-code-mods 插件的本地测试迭代或正式 GitHub
 
 顺序：按需整理提交 → 隐私检查 → 提交 → 推送 → 打 tag → 发布 GitHub Release。
 
-1. 按需整理提交（必要时按语义分组整理）。
+1. 按需整理提交：只整理该插件尚未推送到远程的本地提交，按语义分组重新提交；已推送的提交一律不动，不以 tag 作为重置基准；拿不准范围时不整理，保持原样提交。详见 `.agents/rules/versioning-and-release.md`。
 2. 将 `plugin.json` 版本号升级为正式 SemVer（去掉 `-beta.N`），补齐并核对全部文档与元数据：
    - `plugins/<name>/README.md`、`README.zh-CN.md`、`CHANGELOG.md`（配置项/默认值/命令与代码完全一致）
    - 根目录 `README.md`、`README.en.md`、`README.zh-CN.md`、`README.ja-JP.md`（更新版本号与 Release 直链）
