@@ -1,4 +1,4 @@
-# agent-memory (`claude-plugin-agent-memory`)
+# agent-memory
 
 Direct **Tencent Agent Memory** integration for **Claude Code** (Desktop, Terminal CLI, and Agent SDK chat hosts such as Orca & T3 Code), featuring an inline searchable **Team / Expert / Task** bar above the prompt, in-place first-turn confirmation (plus an interactive 4-option Ask-Only picker for SDK hosts), `.agent-memory.json` workspace/bot pinning with Git worktree inheritance, invisible Turn-1 persona & multi-layer memory recall, 15 built-in tools, a 4-tab governance panel, and local Claude Code asset import.
 

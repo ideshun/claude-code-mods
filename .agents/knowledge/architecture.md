@@ -31,8 +31,8 @@ claude-code-mods/
 | `hooks/register.tsx` | 全部生命周期钩子、`/expert` 命令路由与 UI 交互动作编排 |
 | `agent-memory.test.tsx` | 全链路模拟测试套件（当前 36 项用例） |
 
-## 本地开发镜像仓
+## 本地开发与加载（单仓库）
 
-- 路径：`../claude-plugin-agent-memory`
-- 用途：本地 directory marketplace，供本机 Claude Code 快速 `claude plugin update agent-memory@claude-plugin-agent-memory` 测试。
-- 关系：`claude-code-mods/plugins/agent-memory` 为唯一权威源码；镜像仓同步时必须保留其自身的 `.git`、`.claude-plugin/types`、`.claude-plugin/marketplace.json`、`.gitignore`、`scripts`。
+- 本仓库（开发仓）是唯一仓库，插件源码位于 `plugins/<插件名>/`。
+- 本机把仓库根目录 `~/Data/Project/claude-code-mods` 注册为本地 directory marketplace，`agent-memory` 与 `turn-timing` 均从 `plugins/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，无需复制文件，也无需为本地测试改版本号。
+- 旧镜像仓已不再使用，它的提交历史存放在 `~/Data/Project/_archive/merge-backup-20261222/` 下的 bundle 文件里。

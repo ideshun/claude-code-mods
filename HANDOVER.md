@@ -1,16 +1,17 @@
 # claude-code-mods 维护交接文档
 
 > 交接对象：接手维护本仓库（重点：`agent-memory` 插件）的 Agent / 工程师。
-> 最后更新：2026-12-21（v1.0.4 发布时）。事实均以当时代码为准，接手后请随变更同步修订。
+> 最后更新：2026-12-22（改为单仓库流程时）。事实均以当时代码为准，接手后请随变更同步修订。
 
-## 1. 仓库结构与双仓关系
+## 1. 仓库结构（单仓库）
 
 | 仓库 | 角色 | 说明 |
 |---|---|---|
-| `claude-code-mods`（本仓库） | **开发仓** | 所有插件的源码、测试、文档在这里开发。`github.com/ideshun/claude-code-mods`。每个插件位于 `plugins/<name>/`，同时携带仓库级 `marketplace.json`（远程 marketplace 用） |
-| `claude-plugin-agent-memory`（本地 `~/Data/Project/claude-plugin-agent-memory`） | **镜像仓 = 本地 directory marketplace** | agent-memory 插件的发布快照 + 仓库级 `.claude-plugin/marketplace.json`。本机 Claude 从这个本地目录 marketplace 安装插件。**它应该始终是开发仓 `plugins/agent-memory/` 的忠实拷贝**（除仓库级 LICENSE/.gitignore/marketplace.json/icon 等镜像仓独有文件） |
+| `claude-code-mods`（本仓库） | **唯一仓库** | 所有插件的源码、测试、文档都在这里开发；远程 `github.com/ideshun/claude-code-mods`。每个插件位于 `plugins/<name>/`，仓库根携带 `.claude-plugin/marketplace.json`，同时作为远程 marketplace 和本机 directory marketplace 的清单 |
 
-**为什么有两套**：开发仓面向 GitHub（远程 marketplace，服务外部用户），镜像仓面向本机（directory marketplace，本机装的是本地版，可先行 beta）。两仓 **独立 git 历史**，各自提交。
+**本机安装与 beta 测试**：本机同名 marketplace 已改为开发仓本地 directory 来源（`~/Data/Project/claude-code-mods`），`turn-timing` 与 `agent-memory` 都从 `plugins/<name>/` 原地加载；改完代码在下次会话开始或 `/reload-plugins` 后生效，不需要复制同步，也不需要为本地测试改版本号。旧的 `agent-memory@claude-plugin-agent-memory` 仍处于已安装但禁用状态，待主人验证新版后再卸载；旧镜像目录 `~/Data/Project/claude-plugin-agent-memory` 暂留原位，验证通过后归档。
+
+**历史存档**：镜像仓已不再使用，它的提交历史存放在 `~/Data/Project/_archive/merge-backup-20261222/` 下的 bundle 文件里（该目录含个人配置，不属于仓库内容，不要提交）。
 
 ## 2. agent-memory 插件架构（`plugins/agent-memory/`）
 
@@ -53,7 +54,7 @@ scripts/verify.sh（仓库级）  验证入口（见 §6）
 ## 4. 必须理解的四个机制
 
 ### 4.1 双身份体系（一切怪象的总根源）
-Claude Desktop 的插件系统把 agent-memory 按 **inline 身份**加载（配置键 `agent-memory@inline`、store `agent-memory_inline-*`）；CLI / Orca 按 **marketplace 身份**加载（`agent-memory@claude-plugin-agent-memory`、store `agent-memory_claude-plugin-agent-memory-*`）。**同一台机器上两个身份并存：配置、密钥、store、（历史上）代码版本全部隔离**。后果：
+Claude Desktop 的插件系统把 agent-memory 按 **inline 身份**加载（配置键 `agent-memory@inline`、store `agent-memory_inline-*`）；CLI / Orca 按 **marketplace 身份**加载（`agent-memory@claude-code-mods`、store `agent-memory_claude-code-mods-*`）。**同一台机器上两个身份并存：配置、密钥、store、（历史上）代码版本全部隔离**。后果：
 - Desktop 设置界面写的 allowlist 只落 inline 键 → 1.0.4 起 `parseCrossIdentityWorkspaceRules` 在初始化时读 settings.json 把所有 `agent-memory@*` 身份的黑白名单取并集，保证任一宿主配置全局生效。
 - 排查时永远先确认"这个会话是哪个身份"（看 store 写入归属 / `init-done` 日志的 cfgAllow 值）。
 
@@ -71,20 +72,19 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 
 ## 5. 发版规则
 
-1. **版本号**：`MAJOR.MINOR.PATCH`（本仓插件），beta 阶段 `1.0.4-beta.N`。beta 只更新本地（mirror + marketplace/plugin update），**不推远程、不发 GitHub Release**。
-2. **beta 流程**：改代码 → `./scripts/verify.sh` 全绿 → 改 `plugin.json`/`CHANGELOG.md`（及 README 如涉及行为/配置变化，中英两份）→ 开发仓 commit → 同步镜像仓（见下）→ `claude plugin marketplace update claude-plugin-agent-memory && claude plugin update agent-memory@claude-plugin-agent-memory`（"Restart to apply"= 需新会话生效）。
-3. **镜像仓同步**：用 `sh scripts/sync-agent-memory-mirror.sh`（默认演练，只打印将要做的改动；加 `--apply` 才写入镜像仓；镜像仓路径用首个参数或环境变量 `MIRROR_REPO_DIR` 传入，默认同级 `../claude-plugin-agent-memory`）。脚本以开发仓 `plugins/agent-memory/` 为准同步镜像仓根（镜像仓根 = 插件目录根，注意镜像仓根**没有** register.tsx 等源文件，hooks/ 下才有），保留镜像仓独有的 `.claude-plugin/marketplace.json`、`.gitignore`、`scripts/verify.sh`（`scripts/` 目录整体排除），其余镜像仓多余文件会被删除；同步后只读校验两份 `marketplace.json` 中 agent-memory 条目的 `category` 与 `keywords`，不一致时打印 diff 并以非 0 退出。脚本不执行 `git add`/`commit`/`push`/`tag`，同步后仍需在镜像仓手工检查并提交。镜像仓 beta 期可多提交，**正式发版时 reset --soft 到上一 release 同步点，压成单次 `release: sync agent-memory vX.Y.Z`**。
-4. **正式发版**：
+1. **版本号**：`MAJOR.MINOR.PATCH`（本仓插件），需要预发布标记时用 `1.0.4-beta.N`。本地从仓库根目录的本地 directory marketplace 原地加载（`plugins/<name>/`），改完代码在下次会话开始或 `/reload-plugins` 后生效，平时不推送、不打 tag、不发 Release。
+2. **本地迭代流程**：改代码 → `sh scripts/verify.sh` 全绿并如实报告命令和通过数 → 需要时更新 `plugin.json`/`CHANGELOG.md` 与 README（如涉及行为/配置变化，中英两份）→ 本地 commit → 新开会话或 `/reload-plugins` 后验证。
+3. **正式发版（仅在主人明确要求时）**：按需整理提交 → 隐私检查（按 `.agents/knowledge/verification.md` 的清单逐项核对：真实团队名、专家名、本机用户路径、内网地址、密钥）→ 提交 → 推送 → 打 tag → 发布 GitHub Release。具体如下：
+   - 按需整理提交（用户硬性要求）：必要时 `git reset --soft <上一版 release tag>` 后按语义分组重提（文件级分组即可），典型分组：大特性组 / 修复组 / UI 修复组 / `release(agent-memory): prepare vX.Y.Z docs, changelog, and manifests`；
    - `plugin.json` → 正式版本；CHANGELOG 的 beta 条目合并为正式条目；
    - 根目录 4 份 README（README.md / README.zh-CN.md / README.en.md / README.ja-JP.md）中该插件的 release 链接更新为 `[vX.Y.Z](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-vX.Y.Z)`；
-   - **commit 归类**（用户硬性要求）：`git reset --soft <上一版 release tag>` 后按语义分组重提（文件级分组即可），典型分组：大特性组 / 修复组 / UI 修复组 / `release(agent-memory): prepare vX.Y.Z docs, changelog, and manifests`；
-   - push 开发仓 + `git tag agent-memory-vX.Y.Z` + push tag；
+   - 运行 `sh scripts/verify.sh` 全绿，并逐项完成隐私检查清单；
+   - 提交后 push 开发仓 + `git tag agent-memory-vX.Y.Z` + push tag；
    - `gh release create agent-memory-vX.Y.Z --title "agent-memory vX.Y.Z" --notes-file <notes>`。**notes 格式有硬性惯例（对照上一版 release 逐字学习，勿直接粘贴 CHANGELOG）**：英文要点清单（每条 `**标题**：详述`，无 Added/Fixed 小节标题）→ `Verified with N agent-memory tests, M turn-timing tests, claude plugin validate --strict, TypeScript checks, and privacy scan.` → `Documentation: [README (English)](…) · [Settings & Defaults](…) · [中文文档](…) · [Changelog](…)`（链接指向**本 tag 的 blob 路径**）→ `---` 分隔线 → 中文镜像要点 → `已通过 N 项 … 测试 … 及敏感信息扫描。` → `说明文档：…`；
    - 发 release notes 前先用 `gh release view <上一版> --json body` 核对格式惯例；
-   - 镜像仓单次 release commit + push（若有远程）；
-   - `marketplace update` + `plugin update`，最终 `claude plugin list` 确认版本。
-5. **提交信息**：`feat/fix/release(agent-memory): …`，一行说清行为而非文件。
-6. **隐私红线（硬性）**：任何推送到远程或发布到 GitHub Release 的内容——代码、测试、文档、release notes——**严禁出现真实团队名 / 专家名 / 用户路径（如 `/Users/<who>/Data/Code/<业务名>`）/ 内网地址**。测试与示例一律使用虚构数据（`/Users/example/…`、`数据库团队`、`MySQL专家`、`某某公司技术平台建设项目小组` 这类）。发布前对变更文件执行：`grep -rn "<真实业务关键词>" --include="*.md" --include="*.tsx" --include="*.json" .` 清零才可推送。使用者本地 Hub 的真实团队/专家名只存在于其本机（settings/store/飞行记录仪），永远不进仓库。
+   - 发版后再次核对 Release notes 与 tag 内容无敏感信息；本机新开会话或 `/reload-plugins` 生效。
+4. **提交信息**：`feat/fix/release(agent-memory): …`，一行说清行为而非文件。
+5. **隐私红线（硬性）**：任何推送到远程或发布到 GitHub Release 的内容——代码、测试、文档、release notes——**严禁出现真实团队名 / 专家名 / 用户路径（本机路径用 `~/Data/Project/...`，测试用 `/Users/example/…`）/ 内网地址 / 密钥**。测试与示例一律使用虚构数据（`/Users/example/…`、`数据库团队`、`MySQL专家`、`某某公司技术平台建设项目小组` 这类）。发布前后按 `.agents/knowledge/verification.md` 的隐私检查清单逐项核对。使用者本地 Hub 的真实团队/专家名只存在于其本机（settings/store/飞行记录仪），永远不进仓库。
 
 ## 6. 验证方式
 
@@ -123,8 +123,8 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 
 - `~/.claude/settings.json` 的 `agent-memory@inline` 键里有 `matchModelEndpoint: true` 等 0.1.x 时代字段：1.0.x 代码不读取，**无害但勿仿其语义**；旧 store 键 `allowed-models-v1` 同理。
 - Desktop 插件管理界面显示的版本号来自 marketplace 元数据，与运行代码一致（每次新会话进程取最新安装）；"Restart to apply" 提示指需新开会话。
-- GitHub 远程 marketplace（仓库根 `.claude-plugin/marketplace.json`）与本地镜像仓是两个安装通道，发版时两者都要顾及（远程用户靠 push + GitHub Release）。
-- 用户硬性偏好：发版 commit 必须归类合并；beta 不推远程；正式版才 push + GitHub Release。
+- 仓库根 `.claude-plugin/marketplace.json` 同时服务 GitHub 远程 marketplace 和本机目录安装；本机从开发仓根目录的本地 directory marketplace 原地加载，平时不推送。
+- 用户硬性偏好：发版 commit 必须归类合并；平时不推远程、不打 tag、不发 Release；仅在明确要求正式发版时才 push + GitHub Release。
 
 ## 9. turn-timing 插件（`plugins/turn-timing/`）
 
@@ -155,7 +155,7 @@ LICENSE
 - **测量**：`turn.complete.durationMs` 为总耗时；`turn.step` 流式 chunk 区分思考/回答；`tool.call` 计工具墙钟时间（并发只算一次）；历史行按 message id 绑定渲染块，无 id 时用唯一文本匹配，歧义则不给该块加行。
 - **配置**（`plugin.json` 的 `userConfig`）：`language`（`Auto`/`中文`/`English`/`日本語`/`Custom`，默认 `English`，兼容旧值 `auto`/`zh-CN`/`en`/`ja-JP`/`custom`；`Auto` 读 `LC_ALL`/`LC_MESSAGES`/`LANG`）、`showTokens`（默认 `true`）、`prefix`、`totalLabel`、`thinkingLabel`、`respondingLabel`、`toolsLabel`、`maxSessions`（默认 `"20"`，`0` = 不限）、`maxTurns`（默认 `"50"`，`0` = 不限）。仅 `Custom` 且四个标签都非空时使用自定义标签。
 - **历史存储**：每条完成回复一行 JSON，位于 `${CLAUDE_CONFIG_DIR:-$HOME/.claude}/turn-timing/history/<encodeURIComponent(sessionId)>=<encodeURIComponent(turnId)>.json`；`/clear` 清空当前会话；旧 `$.store` 键 `history-v1:<sessionId>` 首次读取时迁移。回答超过 1,000,000 字符时只保留计时与 message id（不存正文）；宿主无 unlink，裁剪靠写空文件。实时行状态在 `$.store` 的 `turn-timing.rows`（`shape: 'rows-10'`）。
-- **与 agent-memory 的关系**：仅共用仓库根 `scripts/verify.sh`、`.agents/` 规则与各自路径下宿主生成的 `.claude-plugin/types/`（git 忽略、不入库）。turn-timing 只存在于开发仓 `plugins/turn-timing/`，**镜像仓 `claude-plugin-agent-memory` 不含 turn-timing**；本机从 `claude-code-mods` marketplace 安装（缓存位于 `$HOME/.claude/plugins/cache/claude-code-mods/turn-timing/<version>/`）。
+- **与 agent-memory 的关系**：仅共用仓库根 `scripts/verify.sh`、`.agents/` 规则与各自路径下宿主生成的 `.claude-plugin/types/`（git 忽略、不入库）。turn-timing 与 agent-memory 同在唯一开发仓的 `plugins/` 下；本机从开发仓根目录的本地 directory marketplace 原地加载，改完代码在下次会话开始或 `/reload-plugins` 后生效。
 
 ### 9.2 验证方式
 
@@ -182,7 +182,7 @@ tsc --project plugins/turn-timing/tsconfig.json
 | `plugins/turn-timing/README*.md`（4 份） | 正文不含版本号；行为/配置变化时 4 份同步 |
 | CHANGELOG | turn-timing **没有**独立 CHANGELOG（仓库唯一的 `CHANGELOG.md` 是 `plugins/agent-memory/CHANGELOG.md`，属于 agent-memory） |
 
-**Tag 与 Release**：命名 `<plugin>-v<version>` → `turn-timing-vX.Y.Z`（与 `agent-memory-vX.Y.Z` 同规则；规范要求带注释 tag，注意历史上 `v0.1.2`/`v0.1.3`/`v0.1.5` 为轻量 tag），标题 `turn-timing vX.Y.Z`，正文遵循 `.agents/rules/versioning-and-release.md` 的中英双语 + `---` 分隔格式，验证行如 `Verified with 55 agent-memory tests, 36 turn-timing tests, …`（以当次实测数为准）。镜像仓不涉及 turn-timing。
+**Tag 与 Release**：命名 `<plugin>-v<version>` → `turn-timing-vX.Y.Z`（与 `agent-memory-vX.Y.Z` 同规则；规范要求带注释 tag，注意历史上 `v0.1.2`/`v0.1.3`/`v0.1.5` 为轻量 tag），标题 `turn-timing vX.Y.Z`，正文遵循 `.agents/rules/versioning-and-release.md` 的中英双语 + `---` 分隔格式，验证行如 `Verified with 55 agent-memory tests, 36 turn-timing tests, …`（以当次实测数为准）。
 
 **当前 0.1.5 与游离 tag `turn-timing-v0.2.0` 的关系（接手必读）**：
 - 本地有带注释 tag `turn-timing-v0.2.0`，指向孤立提交 `d2346ec`（2026-11-07，无父提交的历史根，与 main **无 merge-base**，不在 main 上，未推远程）。该提交是 turn-timing 早期一次被放弃的重写：`plugin.json` 写着 `0.2.0`，配置只有 `language`（`zh-CN`/`en`/`ja-JP`/`custom`）等 6 项，渲染挂在收起态 `ToolGroup` 活动摘要上，仅 6 个测试；与当前 0.1.x 线无继承关系，**不是已发布功能**。
@@ -190,4 +190,4 @@ tsc --project plugins/turn-timing/tsconfig.json
 - 误判风险：`git tag -l 'turn-timing-*' | sort -V | tail -1` 或遍历 tag 会读到 `0.2.0` 误以为已发版；`git push --tags` 会把游离 tag 推上远程；`git log <tag>..main` 因无共同祖先会把整个 main 历史算成差异。`git describe` 从 main 不经过该 tag，发版脚本以 `plugin.json` 为准。
 - 处理：版本以 `plugins/turn-timing/.claude-plugin/plugin.json` 为准；发版前检查 `git tag -l 'turn-timing-*'`，不要盲目 `git push --tags`。**主人已于 2026-12-21 拍板：有意保留该游离 tag**——它指向孤立根提交 `d2346ec`（早期被放弃的重写，`plugin.json` 为 `0.2.0`，从未发布）；**不得删除、移动或重打**；不要执行 `git push --tags`（会把 `0.2.0` 占上远程，影响将来真正的 `0.2.0`）；不要用最高 tag 推断当前版本（当前已发布版本是 `0.1.5`）。
 
-**发版前必须确认**：`./scripts/verify.sh` 全绿；升级 `plugin.json` 版本；同步根 4 份 README 的 Release 直链；确认新 tag 不与现有 tag（尤其 `turn-timing-v0.2.0`）冲突；按 README 做干净 marketplace 检出 + 新 Desktop 会话两轮实机验收；隐私扫描（无真实团队/专家名、私网 IP、真实用户路径）；tag 与 Release 格式对齐上一版。
+**发版前必须确认**：`sh scripts/verify.sh` 全绿；升级 `plugin.json` 版本；同步根 4 份 README 的 Release 直链；确认新 tag 不与现有 tag（尤其 `turn-timing-v0.2.0`）冲突；按 README 做干净 marketplace 检出 + 新 Desktop 会话两轮实机验收；按 `.agents/knowledge/verification.md` 的隐私检查清单逐项核对（无真实团队/专家名、本机用户路径、内网地址、密钥）；tag 与 Release 格式对齐上一版。

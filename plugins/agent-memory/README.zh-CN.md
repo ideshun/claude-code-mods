@@ -1,4 +1,4 @@
-# agent-memory (`claude-plugin-agent-memory`)
+# agent-memory
 
 面向 **Claude Code**（Desktop 桌面端、Terminal CLI 及 Orca / T3 Code 等 Agent SDK 聊天宿主）的 **腾讯 Agent Memory** 直连插件，提供输入框上方搜索直选**团队 / 专家 / 任务**、全新会话原生就地确认（及面向无卡片宿主的 4 选项交互式专家选择器）、`.agent-memory.json` 项目/Bot 固化与 Git worktree 自动继承、首轮无感全量记忆与资产目录注入、15 个内置工具、4-Tab 治理面板与本地 Claude Code 资产一键导入。
 

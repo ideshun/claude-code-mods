@@ -1,11 +1,11 @@
-# 验证与同步清单
+# 验证与隐私检查清单
 
-## 1. 自动化全量验证
+## 1. 自动化全量验证（每次改动必做）
 
 在 `claude-code-mods` 根目录执行：
 
 ```bash
-./scripts/verify.sh
+sh scripts/verify.sh
 ```
 
 必须同时满足：
@@ -13,37 +13,37 @@
 - `claude plugin test`：`turn-timing` 全部通过，`agent-memory` 全部通过
 - `tsc --noEmit`：两个插件均 **0 errors**
 
-## 2. 敏感信息与脱敏检查（正式发版前必跑）
+报告时如实写明实际运行的命令、退出码与各部分通过数/失败数。
+
+## 2. 隐私检查清单（发版前后逐项核对）
+
+只有主人明确要求正式发版、准备推送或发布 GitHub Release 时才需要走完本清单；发版前、发版后各核对一次。
+
+**发版前：**
+- [ ] 核对将要提交/推送的文件清单（`git status --short`、`git diff --cached --name-only`），确认没有误带的个人配置或备份目录（如 `~/Data/Project/_archive/merge-backup-20261222/`）。
+- [ ] 无真实团队名、专家名、客户或业务项目名（测试与示例使用占位值，如 `/Users/example/…`、`数据库团队`、`MySQL专家`）。
+- [ ] 无本机用户目录路径（文档中本机路径写 `~/Data/Project/...`，测试写 `/Users/example/...`）。
+- [ ] 无内网地址（`192.168.*`、`10.*`、`172.16-31.*`）或内部域名。
+- [ ] 无密钥与凭据（真实 `sk-mem-*`、token 等）。
+- [ ] `sh scripts/verify.sh` 全绿，并已记录命令与通过数。
+- [ ] 已扫过本次更改：对改动文件执行关键词搜索，确认命中项均为虚构占位值：
 
 ```bash
 grep -rn -E "192\.168\.|10\.[0-9]+\.[0-9]+\.|172\.(1[6-9]|2[0-9]|3[01])\.|sk-mem-[A-Za-z0-9]{10,}" \
-  plugins/agent-memory --exclude-dir=.claude-plugin/types
+  plugins --exclude-dir=.claude-plugin/types --exclude-dir=node_modules --exclude='*.png'
 ```
 
-若命中真实私网 IP、密钥或内部业务项目名，先替换为 RFC 5737 示例 IP（如 `198.51.100.10`）与通用示例名后再提交。
+**发版后：**
+- [ ] 核对新建的 GitHub Release 正文、tag 与推送的提交内容同样不含上述敏感信息。
+- [ ] 本机新开会话或 `/reload-plugins` 后确认插件从开发仓原地加载正常。
 
-## 3. 同步本地镜像并刷新本机插件
+## 3. 本机加载与 beta 测试
 
-用同步脚本（默认演练，只打印将要做的改动；加 `--apply` 才真正写入）。镜像仓路径可用首个位置参数或环境变量 `MIRROR_REPO_DIR` 传入，默认同级目录 `../claude-plugin-agent-memory`：
+本仓库是唯一仓库；本机已将仓库根目录注册为本地 directory marketplace，`agent-memory` 与 `turn-timing` 都从 `plugins/<插件名>/` 原地加载，不需要同步脚本或复制文件，也不需要为本地测试改版本号。改完代码后：
 
-```bash
-# 演练（只读）：打印将要同步/删除的条目，并校验 marketplace 条目
-sh scripts/sync-agent-memory-mirror.sh
-
-# 实际同步：保留镜像仓独有的 .claude-plugin/marketplace.json、.gitignore、scripts/verify.sh
-sh scripts/sync-agent-memory-mirror.sh --apply
-
-# 显式指定镜像仓路径（二选一）
-sh scripts/sync-agent-memory-mirror.sh --apply ~/Data/Project/claude-plugin-agent-memory
-MIRROR_REPO_DIR=~/Data/Project/claude-plugin-agent-memory sh scripts/sync-agent-memory-mirror.sh --apply
-```
-
-脚本以开发仓 `plugins/agent-memory/` 为准，删除镜像仓里多出来的插件文件；同步后只读比对开发仓与镜像仓 `.claude-plugin/marketplace.json` 中 agent-memory 条目的 `category` 与 `keywords`，不一致时打印 diff 并以非 0 退出。脚本不执行 `git add`/`commit`/`push`/`tag`，同步后手工在镜像仓检查并提交，再刷新本机插件：
-
-```bash
-claude plugin marketplace update claude-plugin-agent-memory
-claude plugin update agent-memory@claude-plugin-agent-memory
-```
+- 新开会话，或在当前会话执行 `/reload-plugins`，改动即生效。
+- 日常迭代只做本地 `git commit`；不推送、不打 tag、不发 Release。
+- 正式发版仅在主人明确要求时执行，顺序为：按需整理提交 → 隐私检查（见上节）→ 提交 → 推送 → 打 tag → 发 GitHub Release；规则详见 `.agents/rules/versioning-and-release.md`。
 
 ## 4. Claude Desktop 实测冒烟项
 
