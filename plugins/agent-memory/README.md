@@ -18,7 +18,7 @@ Instead of routing all model traffic through `MemoryProxy (:8096)` and stepping 
   - Existing/resumed sessions with prior messages automatically skip confirmation.
 - **Per-workspace / Bot `.agent-memory.json` pinning & Git worktree inheritance**:
   - Drop `.agent-memory.json` into a repo or Orca Bot directory to pin `agentId` / `expert`, override `enabled` / `pickOnFirstTurn` / `injectMemory` / `writeMemory` / `headless`, and automatically inherit main-repo allowlist & `.agent-memory.json` inside Git worktrees.
-  - Supports `AGENT_MEMORY_HUB_URL`, `AGENT_MEMORY_USER_KEY`, and `AGENT_MEMORY_INSTANCE_ID` environment variable fallbacks for headless CLI / Bot environments where Desktop Keychain storage is not shared.
+  - Supports `AGENT_MEMORY_HUB_URL`, `AGENT_MEMORY_USER_KEY`, and `AGENT_MEMORY_INSTANCE_ID` environment variable fallbacks for headless CLI / Bot environments where Desktop Keychain storage is not shared. The fallback only applies when no User Key is configured in Settings, and a value already saved in Settings takes precedence; the environment variables must be visible to the target host's process, as sessions launched by hosts such as Orca may not read variables exported in shell profile files (e.g. `~/.zshrc`).
 - **Workspace allowlist & ignorelist (directory whitelist / blocklist)**:
   - Scope Memory Hub traffic and `AbovePrompt` visibility by workspace path, folder name, or wildcard (`allowedWorkspaces` / `ignoredWorkspaces`), editable in Settings, the **Diagnostics & Settings** directory picker, or `/expert allow` / `/expert ignore-dir`. Ignored workspaces always take precedence over the allowlist.
   - Tolerant parsing: full-width Chinese separators (`，`, `、`, `；`) and paired quotes are handled automatically, `dir/*` matches the `dir` root as well as its children, and rules configured under any install identity (`agent-memory@inline` in Claude Desktop, marketplace identity in CLI / Orca) are merged and enforced consistently across all hosts.
@@ -54,7 +54,7 @@ To update later:
 /plugin update agent-memory@claude-code-mods
 ```
 
-For local development:
+For local testing:
 
 ```bash
 claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
@@ -66,7 +66,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 1. **Claude Desktop**: Open **Plugins → Agent memory → Settings**, fill in `Memory Hub URL`, `Instance ID`, and `User Key`, then click **Save**.
 2. **Terminal CLI**: Run `/plugin`, select `agent-memory@claude-code-mods`, and configure options.
-3. **Manual `~/.claude/settings.json` (non-sensitive options)**: You can configure non-sensitive options under `pluginConfigs["agent-memory@claude-code-mods"].options`. Keep `userKey` in the Settings UI (marked `sensitive: true`, saved in secure storage). User Key is stored per **install identity**: after switching marketplaces, reinstalling, or changing the install source, you need to re-enter it once on the new installation. Claude Desktop (`agent-memory@inline`) and the CLI / Orca marketplace install are two separate install identities and do not share keys.
+3. **Manual `~/.claude/settings.json` (non-sensitive options)**: You can configure non-sensitive options under `pluginConfigs["agent-memory@claude-code-mods"].options`. Keep `userKey` in the Settings UI (marked `sensitive: true`, saved in secure storage). User Key is stored per **install identity**: after switching marketplaces, reinstalling, or changing the install source, you need to re-enter it once on the new installation. Claude Desktop (`agent-memory@inline`) and the CLI / Orca marketplace install are two separate install identities and do not share keys. Because the key is kept in system secure storage, `userKey` for that install in `~/.claude/settings.json` stays an empty string; this is expected and cannot be used to tell whether the key has been entered — check the `/plugin` Settings page instead.
 
 ```json
 {
@@ -209,20 +209,31 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 ## FAQ & Host Notes
 
 - **Claude Desktop works, but new sessions in Orca / T3 Code / terminal CLI show no expert picker and inject no memory**: These hosts use the marketplace install identity, whose User Key is empty. A common trigger is switching marketplaces or reinstalling the plugin: `userKey` is a sensitive option, so the host stores it in system secure storage per install identity — it is neither migrated from the old install nor written to `settings.json`.
-  - **How to confirm**: run the following in a terminal to inspect the most recent session initialization in the plugin flight-recorder log:
+  - **How to confirm**: run the following in a terminal to inspect the most recent session initialization for that host in the plugin flight-recorder log (Orca shown as the example):
 
     ```sh
-    grep 'init-done' ~/.agent-memory-debug.log | tail -n 1
+    grep '"entrypoint":"orca"' ~/.agent-memory-debug.log | grep 'init-done' | tail -n 1
     ```
 
-    If the output shows `"configured":false` and `"keyHint":""`, this install identity has no User Key yet. (That line never contains the key itself; `keyHint` only shows its last 4 characters.)
+    The log `~/.agent-memory-debug.log` is shared by all hosts and appended in chronological order, so filter by host; when checking another host, replace the filter value (`cli` for Terminal CLI, `t3-code` for T3 Code, `claude-desktop-3p` for Claude Desktop). If the output shows `"configured":false` and `"keyHint":""`, this install identity has no User Key yet (or Hub URL is empty); `"active":true` does not mean connected — when the User Key is missing you can see `"configured":false` together with `"active":true`. That line never contains the key itself; `keyHint` only shows its last 4 characters. If that host has no `init-done` line in the log, the plugin has not loaded in any session of that host yet (not installed, not enabled, or the session has not initialized); go back to the "Install" section first.
   - **How to fix**:
-    1. Open a terminal in any directory and start `claude`.
+    1. Open a terminal in any directory and run `claude`.
     2. Run `/plugin`.
-    3. Find and select `agent-memory@claude-code-mods` in the plugin list (or `agent-memory@<marketplace-name>` if installed from another marketplace).
-    4. Open that plugin's settings page and fill in your business user key (`sk-mem-...`) under **User Key**.
-    5. After saving, **open a new session** inside an allowed workspace directory (already-open sessions do not reload the configuration). On the first message of the new session, the expert picker appears and memory is injected.
-    6. Optional alternative: when headless / Bot setups cannot open `/plugin`, fall back to the `AGENT_MEMORY_USER_KEY` (and `AGENT_MEMORY_HUB_URL`) environment variables; see the "Why this plugin?" section.
+    3. In the plugin list, find `agent-memory@claude-code-mods` (the marketplace name for this repository is `claude-code-mods`) and press Enter to open the plugin's detail page.
+    4. On the detail page, select **Settings** to open the settings page.
+    5. Fill in your business user key (`sk-mem-...`) under **User Key**.
+    6. After saving, **open a new session** inside an allowed workspace directory (already-open sessions do not reload the configuration). On the first message of the new session, the expert picker appears and memory is injected.
+    7. Optional alternative: when headless / Bot setups cannot open `/plugin`, fall back to the `AGENT_MEMORY_USER_KEY` (and `AGENT_MEMORY_HUB_URL`) environment variables; see the "Why this plugin?" section. The fallback only applies when no User Key is configured in Settings, and the variables must be visible to the target host's process; sessions launched by hosts such as Orca may not read variables exported in shell profile files (e.g. `~/.zshrc`), so set them in the host itself or use the steps above.
+  - **Still not working after entering the key**: check the most recent `init-done` line for that host (using the host-filtered command above) and go through these in order:
+    - Still `"configured":false`: the key was not saved successfully; repeat the entry steps above.
+    - `"configured":true` but `"active":false`: look at the `reason` field:
+      - `workspace-not-allowed:<dir>`: the current directory is not in the allowed range; add it to the plugin's allowlist (`allowedWorkspaces`), or open a new session in an allowed directory. Directory allow/ignore rules are merged across install identities.
+      - `local-config:disabled`: `.agent-memory.json` in the project or Bot directory sets `enabled` to `false`.
+      - `workspace-ignored:<rule>`: the current directory matched an ignore rule.
+      - `ignored:<model>`: the current model is on the ignore list.
+      - `pattern:<pattern>`: the current model matches an ignore pattern.
+      - `base=<...> != hub=<...>`: `requireMatchingBaseUrl` is enabled, but `ANTHROPIC_BASE_URL` does not match `hubUrl`.
+    - `"configured":true` and `"active":true`: connected; the expert picker will appear when you send the first message.
 - **Card does not appear immediately after quitting and reopening Claude Desktop onto a previous conversation**: Claude Desktop lazily restores archived transcripts in read-only UI without spawning the underlying Claude Code session subprocess until you send a message or open `+ New`. Once awakened, the bar renders immediately, and resumed sessions automatically skip first-turn confirmation.
 - **UI language switches to English on macOS Desktop**: When `language` is `Auto`, macOS GUI launches may not inherit `LANG=zh_CN.UTF-8`. Set `Language` explicitly to `中文` or `English` in plugin Settings.
 - **MemoryProxy conflict warning**: If `ANTHROPIC_BASE_URL` still points at `MemoryProxy (:8096)`, the bar and Diagnostics tab warn you to remove the proxy or disable `injectMemory` to prevent duplicate recall.

@@ -18,7 +18,7 @@
   - 已有历史消息的恢复会话自动跳过首次确认。
 - **项目 / Bot 级 `.agent-memory.json` 固化与 Git worktree 自动继承**：
   - 支持在项目根目录或 Orca Bot 目录放置 `.agent-memory.json`，固化 `agentId` / `expert` 并独立控制 `enabled` / `pickOnFirstTurn` / `injectMemory` / `writeMemory` / `headless`；Git worktree 会话自动识别主仓库路径并继承白名单与 `.agent-memory.json`。
-  - 支持通过 `AGENT_MEMORY_HUB_URL`、`AGENT_MEMORY_USER_KEY`、`AGENT_MEMORY_INSTANCE_ID` 环境变量兜底鉴权，适配无法共享桌面端 Keychain 的无头 CLI / Bot 场景。
+  - 支持通过 `AGENT_MEMORY_HUB_URL`、`AGENT_MEMORY_USER_KEY`、`AGENT_MEMORY_INSTANCE_ID` 环境变量兜底鉴权，适配无法共享桌面端 Keychain 的无头 CLI / Bot 场景。兜底只在设置里未录入 User Key 时生效，设置里已录入的值优先；环境变量必须对目标宿主的进程可见，由 Orca 等宿主启动的会话不一定会读取 shell 配置文件（如 `~/.zshrc`）里导出的变量。
 - **工作空间启用 / 忽略清单（黑白名单）**：
   - 支持通过插件设置（`allowedWorkspaces` / `ignoredWorkspaces`）、侧边面板「诊断与开关」目录选择器或 `/expert allow` / `/expert ignore-dir` 按目录/路径/通配符精细控制是否启用 Memory Hub 与显示卡片；忽略清单始终优先于启用清单。
   - 解析容错：自动识别全角分隔符（`，`、`、`、`；`）与成对引号；`dir/*` 同时匹配 `dir` 根目录及其子目录；任一安装身份（Claude Desktop 的 `agent-memory@inline`、CLI / Orca 的 marketplace 身份）下配置的规则会自动合并、在所有宿主下一致生效。
@@ -63,7 +63,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 1. **Claude Desktop 桌面端**：进入 **Plugins → Agent memory → Settings**，填写 `Memory Hub URL`、`Instance ID` 和 `User Key`，点击 **Save** 保存。
 2. **Terminal CLI 终端**：在会话内执行 `/plugin`，选择 `agent-memory@claude-code-mods` 进行设置。
-3. **手动编辑 `~/.claude/settings.json`（非敏感项）**：可在 `pluginConfigs["agent-memory@claude-code-mods"].options` 中配置非敏感选项；`userKey` 标记为 `sensitive: true`，建议始终在插件设置界面填写以存入系统安全存储。User Key 按**安装身份**分别保存，更换 marketplace、重新安装或更换安装来源之后，需要在新安装上重新录入一次。桌面版（`agent-memory@inline`）与 CLI / Orca 的 marketplace 安装是两个安装身份，密钥互不共享。
+3. **手动编辑 `~/.claude/settings.json`（非敏感项）**：可在 `pluginConfigs["agent-memory@claude-code-mods"].options` 中配置非敏感选项；`userKey` 标记为 `sensitive: true`，建议始终在插件设置界面填写以存入系统安全存储。User Key 按**安装身份**分别保存，更换 marketplace、重新安装或更换安装来源之后，需要在新安装上重新录入一次。桌面版（`agent-memory@inline`）与 CLI / Orca 的 marketplace 安装是两个安装身份，密钥互不共享。因为密钥保存在系统安全存储里，`~/.claude/settings.json` 中该安装的 `userKey` 一直是空字符串，这是正常的，不能据此判断密钥是否已录入；是否已录入以 `/plugin` 设置页为准。
 
 ```json
 {
@@ -206,20 +206,31 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 ## 常见问题
 
 - **Claude Desktop 正常，但 Orca / T3 Code / 终端 CLI 新开会话时不弹出专家选择、也不注入记忆**：这些宿主使用 marketplace 安装身份，其 User Key 为空。常见诱因是更换了 marketplace 或重新安装了插件；`userKey` 是敏感项，宿主把它保存在系统安全存储中并按安装身份分别保存，不会随旧安装迁移，也不写入 `settings.json`。
-  - **确认方法**：在终端执行以下命令查看插件飞行记录仪日志中最近一次会话初始化的结果：
+  - **确认方法**：在终端执行以下命令，查看插件飞行记录仪日志中该宿主最近一次会话初始化的结果（以 Orca 为例）：
 
     ```sh
-    grep 'init-done' ~/.agent-memory-debug.log | tail -n 1
+    grep '"entrypoint":"orca"' ~/.agent-memory-debug.log | grep 'init-done' | tail -n 1
     ```
 
-    输出中 `"configured":false` 且 `"keyHint":""` 即表示该安装身份尚未录入 User Key。（该行不含密钥本身，`keyHint` 只显示末 4 位。）
+    日志 `~/.agent-memory-debug.log` 由所有宿主共用、按时间追加，所以需要按宿主过滤；换成其他宿主时替换过滤词（`cli` 为终端 CLI，`t3-code` 为 T3 Code，`claude-desktop-3p` 为 Claude Desktop）。输出中 `"configured":false` 且 `"keyHint":""`，即表示该安装身份尚未录入 User Key（或 Hub URL 未填）；`"active":true` 不代表已连接，缺少 User Key 时会出现 `"configured":false` 且 `"active":true`。该行不含密钥本身，`keyHint` 只显示末 4 位。如果该宿主在日志里没有 `init-done` 行，说明插件还没有在该宿主的会话里加载过（未安装、未启用或会话尚未初始化），请先回到「安装」一节。
   - **解决方法**：
-    1. 在终端进入任意目录启动 `claude`。
+    1. 在终端进入任意目录，运行 `claude`。
     2. 输入 `/plugin`。
-    3. 在插件列表中找到并选择 `agent-memory@claude-code-mods`（若从别的 marketplace 安装，则为对应的 `agent-memory@<marketplace名>`）。
-    4. 进入该插件的设置页，在 **User Key** 一栏填入业务用户密钥（`sk-mem-...`）。
-    5. 保存后，在允许启用的工作区目录下**新开一个会话**（已经打开的会话不会重新读取配置）。新会话首条消息时即会弹出专家选择并注入记忆。
-    6. 可选的替代方式：无头 / Bot 场景无法打开 `/plugin` 时，可改用环境变量 `AGENT_MEMORY_USER_KEY`（及 `AGENT_MEMORY_HUB_URL`）兜底，详见「核心特性」一节。
+    3. 在插件列表中找到 `agent-memory@claude-code-mods`（本仓库的 marketplace 名为 `claude-code-mods`），回车进入该插件的详情页。
+    4. 在详情页选择 **Settings**（插件设置），进入设置页。
+    5. 在 **User Key** 一栏填入业务用户密钥（`sk-mem-...`）。
+    6. 保存后，在允许启用的工作区目录下**新开一个会话**（已经打开的会话不会重新读取配置）。新会话发送首条消息时会弹出专家选择并注入记忆。
+    7. 可选的替代方式：无头 / Bot 场景无法打开 `/plugin` 时，可改用环境变量 `AGENT_MEMORY_USER_KEY`（及 `AGENT_MEMORY_HUB_URL`）兜底，详见「核心特性」一节。环境变量只在设置里未录入 User Key 时生效，且必须对目标宿主的进程可见；由 Orca 等宿主启动的会话不一定会读取 shell 配置文件（如 `~/.zshrc`）里导出的变量，可在宿主中直接设置环境变量或改用上面的录入步骤。
+  - **录入后仍然不生效**：以该宿主最近一行 `init-done` 为准（即上面的按宿主过滤命令），按下面的顺序检查：
+    - 仍是 `"configured":false`：密钥没有保存成功，重新执行上面的录入步骤。
+    - `"configured":true` 但 `"active":false`：看 `reason` 字段：
+      - `workspace-not-allowed:<目录>`：当前目录不在允许范围内，可把该目录加入插件设置的允许列表（`allowedWorkspaces`），或换到允许的目录下新开会话。目录允许/忽略规则会在各安装身份之间合并。
+      - `local-config:disabled`：项目或 Bot 目录下的 `.agent-memory.json` 把 `enabled` 设为 `false`。
+      - `workspace-ignored:<规则>`：当前目录被忽略规则命中。
+      - `ignored:<模型名>`：当前模型在忽略列表里。
+      - `pattern:<模式>`：当前模型匹配忽略模式。
+      - `base=<...> != hub=<...>`：开启了「要求 API 地址与 Hub 一致」，但 `ANTHROPIC_BASE_URL` 与 `hubUrl` 不匹配。
+    - `"configured":true` 且 `"active":true`：已连接，专家选择会在发送首条消息时出现。
 - **退出 Claude Desktop 重新打开、停留在之前的历史会话时上方没有卡片**：这是 Claude Desktop 自身的惰性恢复策略——重启后桌面端先静态渲染缓存记录，不会立即拉起底层 Claude Code 会话子进程，因此所有插件都尚未加载。在该会话发一条消息或点击左侧 `+ New` 新开会话即可唤醒，卡片会立即显示；历史会话唤醒发消息时不会再弹首次确认。
 - **macOS 桌面端语言变成英文**：当 `Language` 为 `Auto` 时，桌面端 GUI 进程的环境变量可能不含 `zh`，在插件 Settings 中把 **Language** 明确设为 **中文** 即可固定中文界面。
 - **提示 MemoryProxy 冲突**：若 `ANTHROPIC_BASE_URL` 仍指向 `MemoryProxy (:8096)`，建议移除 Proxy 或关闭本插件的 `injectMemory`，避免记忆重复注入。
