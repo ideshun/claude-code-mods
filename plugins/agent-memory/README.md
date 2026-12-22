@@ -66,7 +66,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 1. **Claude Desktop**: Open **Plugins → Agent memory → Settings**, fill in `Memory Hub URL`, `Instance ID`, and `User Key`, then click **Save**.
 2. **Terminal CLI**: Run `/plugin`, select `agent-memory@claude-code-mods`, and configure options.
-3. **Manual `~/.claude/settings.json` (non-sensitive options)**: You can configure non-sensitive options under `pluginConfigs["agent-memory@claude-code-mods"].options`. Keep `userKey` in the Settings UI (marked `sensitive: true`, saved in secure storage).
+3. **Manual `~/.claude/settings.json` (non-sensitive options)**: You can configure non-sensitive options under `pluginConfigs["agent-memory@claude-code-mods"].options`. Keep `userKey` in the Settings UI (marked `sensitive: true`, saved in secure storage). User Key is stored per **install identity**: after switching marketplaces, reinstalling, or changing the install source, you need to re-enter it once on the new installation. Claude Desktop (`agent-memory@inline`) and the CLI / Orca marketplace install are two separate install identities and do not share keys.
 
 ```json
 {
@@ -208,6 +208,21 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 ## FAQ & Host Notes
 
+- **Claude Desktop works, but new sessions in Orca / T3 Code / terminal CLI show no expert picker and inject no memory**: These hosts use the marketplace install identity, whose User Key is empty. A common trigger is switching marketplaces or reinstalling the plugin: `userKey` is a sensitive option, so the host stores it in system secure storage per install identity — it is neither migrated from the old install nor written to `settings.json`.
+  - **How to confirm**: run the following in a terminal to inspect the most recent session initialization in the plugin flight-recorder log:
+
+    ```sh
+    grep 'init-done' ~/.agent-memory-debug.log | tail -n 1
+    ```
+
+    If the output shows `"configured":false` and `"keyHint":""`, this install identity has no User Key yet. (That line never contains the key itself; `keyHint` only shows its last 4 characters.)
+  - **How to fix**:
+    1. Open a terminal in any directory and start `claude`.
+    2. Run `/plugin`.
+    3. Find and select `agent-memory@claude-code-mods` in the plugin list (or `agent-memory@<marketplace-name>` if installed from another marketplace).
+    4. Open that plugin's settings page and fill in your business user key (`sk-mem-...`) under **User Key**.
+    5. After saving, **open a new session** inside an allowed workspace directory (already-open sessions do not reload the configuration). On the first message of the new session, the expert picker appears and memory is injected.
+    6. Optional alternative: when headless / Bot setups cannot open `/plugin`, fall back to the `AGENT_MEMORY_USER_KEY` (and `AGENT_MEMORY_HUB_URL`) environment variables; see the "Why this plugin?" section.
 - **Card does not appear immediately after quitting and reopening Claude Desktop onto a previous conversation**: Claude Desktop lazily restores archived transcripts in read-only UI without spawning the underlying Claude Code session subprocess until you send a message or open `+ New`. Once awakened, the bar renders immediately, and resumed sessions automatically skip first-turn confirmation.
 - **UI language switches to English on macOS Desktop**: When `language` is `Auto`, macOS GUI launches may not inherit `LANG=zh_CN.UTF-8`. Set `Language` explicitly to `中文` or `English` in plugin Settings.
 - **MemoryProxy conflict warning**: If `ANTHROPIC_BASE_URL` still points at `MemoryProxy (:8096)`, the bar and Diagnostics tab warn you to remove the proxy or disable `injectMemory` to prevent duplicate recall.

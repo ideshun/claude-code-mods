@@ -63,7 +63,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 1. **Claude Desktop 桌面端**：进入 **Plugins → Agent memory → Settings**，填写 `Memory Hub URL`、`Instance ID` 和 `User Key`，点击 **Save** 保存。
 2. **Terminal CLI 终端**：在会话内执行 `/plugin`，选择 `agent-memory@claude-code-mods` 进行设置。
-3. **手动编辑 `~/.claude/settings.json`（非敏感项）**：可在 `pluginConfigs["agent-memory@claude-code-mods"].options` 中配置非敏感选项；`userKey` 标记为 `sensitive: true`，建议始终在插件设置界面填写以存入系统安全存储。
+3. **手动编辑 `~/.claude/settings.json`（非敏感项）**：可在 `pluginConfigs["agent-memory@claude-code-mods"].options` 中配置非敏感选项；`userKey` 标记为 `sensitive: true`，建议始终在插件设置界面填写以存入系统安全存储。User Key 按**安装身份**分别保存，更换 marketplace、重新安装或更换安装来源之后，需要在新安装上重新录入一次。桌面版（`agent-memory@inline`）与 CLI / Orca 的 marketplace 安装是两个安装身份，密钥互不共享。
 
 ```json
 {
@@ -205,6 +205,21 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 
 ## 常见问题
 
+- **Claude Desktop 正常，但 Orca / T3 Code / 终端 CLI 新开会话时不弹出专家选择、也不注入记忆**：这些宿主使用 marketplace 安装身份，其 User Key 为空。常见诱因是更换了 marketplace 或重新安装了插件；`userKey` 是敏感项，宿主把它保存在系统安全存储中并按安装身份分别保存，不会随旧安装迁移，也不写入 `settings.json`。
+  - **确认方法**：在终端执行以下命令查看插件飞行记录仪日志中最近一次会话初始化的结果：
+
+    ```sh
+    grep 'init-done' ~/.agent-memory-debug.log | tail -n 1
+    ```
+
+    输出中 `"configured":false` 且 `"keyHint":""` 即表示该安装身份尚未录入 User Key。（该行不含密钥本身，`keyHint` 只显示末 4 位。）
+  - **解决方法**：
+    1. 在终端进入任意目录启动 `claude`。
+    2. 输入 `/plugin`。
+    3. 在插件列表中找到并选择 `agent-memory@claude-code-mods`（若从别的 marketplace 安装，则为对应的 `agent-memory@<marketplace名>`）。
+    4. 进入该插件的设置页，在 **User Key** 一栏填入业务用户密钥（`sk-mem-...`）。
+    5. 保存后，在允许启用的工作区目录下**新开一个会话**（已经打开的会话不会重新读取配置）。新会话首条消息时即会弹出专家选择并注入记忆。
+    6. 可选的替代方式：无头 / Bot 场景无法打开 `/plugin` 时，可改用环境变量 `AGENT_MEMORY_USER_KEY`（及 `AGENT_MEMORY_HUB_URL`）兜底，详见「核心特性」一节。
 - **退出 Claude Desktop 重新打开、停留在之前的历史会话时上方没有卡片**：这是 Claude Desktop 自身的惰性恢复策略——重启后桌面端先静态渲染缓存记录，不会立即拉起底层 Claude Code 会话子进程，因此所有插件都尚未加载。在该会话发一条消息或点击左侧 `+ New` 新开会话即可唤醒，卡片会立即显示；历史会话唤醒发消息时不会再弹首次确认。
 - **macOS 桌面端语言变成英文**：当 `Language` 为 `Auto` 时，桌面端 GUI 进程的环境变量可能不含 `zh`，在插件 Settings 中把 **Language** 明确设为 **中文** 即可固定中文界面。
 - **提示 MemoryProxy 冲突**：若 `ANTHROPIC_BASE_URL` 仍指向 `MemoryProxy (:8096)`，建议移除 Proxy 或关闭本插件的 `injectMemory`，避免记忆重复注入。
