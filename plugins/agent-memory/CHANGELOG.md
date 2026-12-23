@@ -5,7 +5,7 @@ All notable changes to the **agent-memory** Claude Code plugin are documented in
 ## [1.0.5-beta.4] - 2026-12-23
 
 ### Fixed
-- **Shared tag spacing in the expert dropdown**: the「共享 / shared」tag rendered flush against the expert name (e.g. `default-agent-wuguanfengshared`); it now has a leading space and its width is reserved in the row truncation budget.
+- **Shared tag spacing in the expert dropdown**: the「共享 / shared」tag rendered flush against the expert name (e.g. `default-agent-teammateshared`); it now has a leading space and its width is reserved in the row truncation budget.
 
 ## [1.0.5-beta.3] - 2026-12-23
 
@@ -17,10 +17,14 @@ All notable changes to the **agent-memory** Claude Code plugin are documented in
 ### Added
 - **Team-shared experts are now visible, selectable, and auto-matchable**: the Hub lists team-wide agents by default and agents carry a `visibility` field (`team` = shared, the Hub default), but the plugin used to filter everything down to `owner_user_id === me`. Selection UIs (AbovePrompt dropdown, Ask-Only 4-option picker & browser), `am_expert_list` / `am_expert_switch`, auto-select, workspace recommendation, project-directory auto-match, and `.agent-memory.json` pinning now accept any expert that is either self-created or team-shared, while teammates' private experts stay hidden (kernel-side ACL already excludes them from team lists). Shared experts are tagged「共享」in the dropdown and Ask-Only browser; self-created experts keep priority in auto-select.
 
-## [1.0.5-beta.1] - 2026-12-23
+## [1.0.5] - 2026-12-23
+
+### Added
+- **Team-shared experts are now visible, selectable, and auto-matchable**: the Hub lists team-wide agents by default and agents carry a `visibility` field (`team` = shared, the Hub default), but the plugin used to filter everything down to `owner_user_id === me`. Selection UIs (AbovePrompt dropdown with a「共享/shared」badge, Ask-Only 4-option picker & browser), `am_expert_list` / `am_expert_switch` (with `[共享]` tags in tool output), auto-select, workspace recommendation, project-directory auto-match, and `.agent-memory.json` pinning now accept any expert that is either self-created or team-shared, while teammates' private experts stay hidden (kernel-side ACL already excludes them from team lists). Self-created experts keep priority in auto-select.
 
 ### Fixed
-- **Bare `/expert` in Ask-Only hosts (Orca Bot Chat / T3 Code)**: it tried to open the right-side Pane, which Ask-Only hosts cannot render — the engine terminated the session with `waiting for input in a terminal pane`. It now opens the 4-option expert picker directly (Recommended / Recent / More experts / Skip); when the session is inactive (e.g. workspace outside the allowlist or not configured) it returns plain-text diagnostics (current workspace, rejection reason, allowlist) so the command never crashes.
+- **Bare `/expert` in Ask-Only hosts (Orca Bot Chat / T3 Code)**: it tried to open the right-side Pane, which Ask-Only hosts cannot render — the engine terminated the session with `waiting for input in a terminal pane`. It now opens the 4-option expert picker directly; when the session is inactive (e.g. workspace outside the allowlist or not configured) it returns plain-text diagnostics (current workspace, rejection reason, allowlist) so the command never crashes.
+- **Shared tag spacing in the expert dropdown**: the「共享 / shared」badge rendered flush against the expert name (`default-agent-teammateshared`); it now has a leading space and its width is reserved in the row truncation budget.
 
 ## [1.0.4] - 2026-12-21
 

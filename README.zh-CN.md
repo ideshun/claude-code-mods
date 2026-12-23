@@ -21,7 +21,7 @@ docs/           共用文档与截图（规划）
 | 插件 | 分类 | 功能 | 最新版本 |
 | --- | --- | --- | --- |
 | [turn-timing](plugins/turn-timing/README.zh-CN.md) | UI / 计时 | 在每次完成回复的末尾显示总耗时、思考、回答与工具耗时 | [v0.1.5](https://github.com/ideshun/claude-code-mods/releases/tag/turn-timing-v0.1.5) |
-| [agent-memory](plugins/agent-memory/README.zh-CN.md) | 记忆 / 专家 | 直连腾讯 Agent Memory，支持输入框上方团队/专家/任务直选、全新会话单步就地确认与 Orca/T3 Code 无卡片交互选择器、`.agent-memory.json` 固化与 worktree 继承、工作空间黑白名单、首轮 L3/L2/L1 与借用记忆召回、15 个资产/专家工具、4-Tab 治理面板及本地资产导入 | [v1.0.4](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-v1.0.4) |
+| [agent-memory](plugins/agent-memory/README.zh-CN.md) | 记忆 / 专家 | 直连腾讯 Agent Memory，支持输入框上方团队/专家/任务直选、全新会话单步就地确认与 Orca/T3 Code 无卡片交互选择器、`.agent-memory.json` 固化与 worktree 继承、工作空间黑白名单、首轮 L3/L2/L1 与借用记忆召回、15 个资产/专家工具、4-Tab 治理面板及本地资产导入 | [v1.0.5](https://github.com/ideshun/claude-code-mods/releases/tag/agent-memory-v1.0.5) |
 
 `turn-timing` 提供 [English](plugins/turn-timing/README.en.md)、[中文](plugins/turn-timing/README.zh-CN.md) 和 [日本語](plugins/turn-timing/README.ja-JP.md) 文档；`agent-memory` 提供 [English](plugins/agent-memory/README.md) 和 [中文](plugins/agent-memory/README.zh-CN.md) 文档。
 
