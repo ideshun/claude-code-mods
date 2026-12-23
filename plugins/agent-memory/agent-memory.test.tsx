@@ -262,8 +262,9 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
           value: jsonResponse({
             items: [
               { agent_id: 'a-mysql', name: 'MySQL专家', description: 'InnoDB 与慢查询', prompt: '你是数据库团队的资深 MySQL 架构师，专注 InnoDB 与慢查询优化。', owner_user_id: 'u-me' },
-              { agent_id: 'a-other', name: '他人的专家', description: '无权使用', owner_user_id: 'u-bob' },
               { agent_id: 'a-pg', name: 'PG专家', description: 'PostgreSQL 架构', prompt: '你是 PostgreSQL 高可用与性能专家。', owner_user_id: 'u-me' },
+              { agent_id: 'a-other', name: '他人共享专家', description: '队友创建的团队共享专家', owner_user_id: 'u-bob', visibility: 'team' },
+              { agent_id: 'a-private', name: '他人私密专家', description: '队友的私密专家', owner_user_id: 'u-bob', visibility: 'private' },
               ...(cfg.extraDbAgents ?? []),
             ],
           }),
@@ -283,6 +284,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
         'a-mysql': { agent_id: 'a-mysql', team_id: 't-db', name: 'MySQL专家', description: 'InnoDB 与慢查询', prompt: '你是数据库团队的资深 MySQL 架构师，专注 InnoDB 与慢查询优化。' },
         'a-pg': { agent_id: 'a-pg', team_id: 't-db', name: 'PG专家', description: 'PostgreSQL 架构', prompt: '你是 PostgreSQL 高可用与性能专家。' },
         'a-react': { agent_id: 'a-react', team_id: 't-fe', name: 'React专家', description: '前端性能优化', prompt: '你是前端团队的 React 专家，擅长渲染性能与工程化。' },
+        'a-other': { agent_id: 'a-other', team_id: 't-db', name: '他人共享专家', description: '队友创建的团队共享专家', prompt: '你是队友创建的团队共享专家。', owner_user_id: 'u-bob' },
       }
       return { value: jsonResponse(map[aid] ?? { agent_id: aid, name: aid, description: '', prompt: '' }) }
     }
@@ -568,7 +570,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
   }
 }
 
-test('auto-selects first owned expert, filters non-owned, and switches via searchable AbovePrompt dropdowns on desktop & terminal', { options: BASE_OPTIONS }, async ($, on) => {
+test('auto-selects first usable expert, shows team-shared experts, hides teammates private ones, and switches via searchable AbovePrompt dropdowns on desktop & terminal', { options: BASE_OPTIONS }, async ($, on) => {
   const h = setupHarness(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
@@ -618,7 +620,8 @@ test('AbovePrompt searchable dropdown supports Enter-to-pick, multi-token match,
   // Open expert dropdown, filter with multi-token query "PostgreSQL 架构", press Enter to pick PG专家.
   await bar.press({ key: 'am:agent' })
   await h.flush()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-other' })).toBeUndefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-other' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-private' })).toBeUndefined()
   await bar.input({ key: 'am:bar-search', text: 'PostgreSQL 架构', kind: 'submit' })
   await h.flush()
   expect(await bar.find({ key: 'am:bar-search' })).toBeUndefined()
@@ -1488,7 +1491,9 @@ test('AbovePrompt expert dropdown keeps header & search pinned and scrolls via u
   // Initial window shows 4 items (MySQL专家, PG专家, 专家三, 专家四) + next page button.
   expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-4' })).toBeDefined()
+  // 团队共享专家进入第一页（每页 4 个），a-4 被顺延到第二页
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-other' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-4' })).toBeUndefined()
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeUndefined()
   expect(await bar.find({ key: 'am:bar-scroll-down' })).toBeDefined()
 
@@ -1505,7 +1510,8 @@ test('AbovePrompt expert dropdown keeps header & search pinned and scrolls via u
   await h.flush()
   expect(await bar.find({ key: 'am:bar-search' })).toBeDefined()
   expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeUndefined()
-  expect(await bar.find({ key: 'am:bar-agent:t-db:a-5' })).toBeDefined()
+  // 滚轮滑 1 行后的窗口：[a-pg, a-other, a-3, a-4]（列表多了一个共享专家，a-4 顺移至此）
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-4' })).toBeDefined()
   expect(await bar.find({ key: 'am:bar-scroll-up' })).toBeDefined()
 
   // Page down button moves forward to the end; page up moves back.
@@ -2810,4 +2816,27 @@ test('Desktop entrypoint: bare /expert still opens the Pane (regression)', {
   const res = await $.command.run(expertCmd(''))
   expect(h.openedPanes).toContain('agent-memory')
   expect(String(res.text)).toContain('已打开 Agent Memory 专家面板')
+})
+
+// ── Team-shared experts: visible, selectable, and auto-matchable ──
+
+test('team-shared experts are listed and switchable; teammates private experts stay hidden', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const listAll = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_list' } as any)
+  const allText = String(listAll.result ?? listAll.text ?? '')
+  // 共享专家可见可列，他人 private 不出现
+  expect(allText).toContain('他人共享专家')
+  expect(allText).not.toContain('他人私密专家')
+
+  // am_expert_switch 直接切换到团队共享专家成功（非 owner 也能用）
+  const switchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: '他人共享专家' } as any)
+  expect(String(switchRes.result ?? '')).toContain('已切换当前会话专家为：数据库团队 / 他人共享专家')
+
+  const status = await $.command.run(expertCmd('status'))
+  expect(status.text).toContain('数据库团队 / 他人共享专家')
 })

@@ -70,7 +70,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.expertList,
     description:
-      '列出当前 Agent Memory 账号下可见的团队与本人名下专家（及当前会话已关联专家），支持按关键词过滤。适合在 Orca Bot Chat、T3 Code 等无选人卡片的客户端中查看和选择专家。',
+      '列出当前 Agent Memory 账号下可见的团队专家（本人创建 + 团队共享，及当前会话已关联专家），支持按关键词过滤。适合在 Orca Bot Chat、T3 Code 等无选人卡片的客户端中查看和选择专家。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -84,7 +84,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.expertSwitch,
     description:
-      '切换当前会话关联的 Agent Memory 专家（传 expert="none" 可解除绑定进入普通会话），并立即返回新专家的 <session_context> 核心画像摘要，便于在无选人卡片的客户端（如 Orca Bot Chat / T3 Code）中直接通过对话切换专家。',
+      '切换当前会话关联的 Agent Memory 专家（本人创建或团队共享均可；传 expert="none" 可解除绑定进入普通会话），并立即返回新专家的 <session_context> 核心画像摘要，便于在无选人卡片的客户端（如 Orca Bot Chat / T3 Code）中直接通过对话切换专家。',
     inputSchema: {
       type: 'object',
       properties: {

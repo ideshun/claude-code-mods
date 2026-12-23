@@ -14,6 +14,8 @@ export type AgentMemoryAgent = {
   prompt?: string
   status: string
   owned: boolean
+  /** Hub 专家可见性：'team'（团队共享）可被队友选用；缺省按 'team' 处理。 */
+  visibility: string
 }
 
 export type AgentMemoryTask = {

@@ -2,6 +2,11 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.5-beta.2] - 2026-12-23
+
+### Added
+- **Team-shared experts are now visible, selectable, and auto-matchable**: the Hub lists team-wide agents by default and agents carry a `visibility` field (`team` = shared, the Hub default), but the plugin used to filter everything down to `owner_user_id === me`. Selection UIs (AbovePrompt dropdown, Ask-Only 4-option picker & browser), `am_expert_list` / `am_expert_switch`, auto-select, workspace recommendation, project-directory auto-match, and `.agent-memory.json` pinning now accept any expert that is either self-created or team-shared, while teammates' private experts stay hidden (kernel-side ACL already excludes them from team lists). Shared experts are tagged「共享」in the dropdown and Ask-Only browser; self-created experts keep priority in auto-select.
+
 ## [1.0.5-beta.1] - 2026-12-23
 
 ### Fixed

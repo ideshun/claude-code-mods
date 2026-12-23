@@ -38,6 +38,7 @@ import {
   getIdentity,
   getUserSessionDefault,
   importMemories,
+  isUsableExpert,
   listAgents,
   listAllKnowledgeResources,
   listMemoryGenerationLogs,
@@ -522,7 +523,7 @@ async function resolveLocalPinnedExpert(
   let partialMatch: AgentMemorySelection | null = null
   for (const team of searchTeams) {
     const agents = await listAgents($, rt.api, team.teamId, force)
-    const owned = agents.filter(a => a.owned)
+    const owned = agents.filter(a => isUsableExpert(a))
     if (targetId !== '') {
       const byId = owned.find(a => a.agentId === targetId)
       if (byId) {
@@ -893,7 +894,7 @@ async function resolveLocalCandidate(
   const team = teams.find(item => item.teamId === candidate.teamId)
   if (!team) return null
   const agents = await listAgents($, rt.api, candidate.teamId, force)
-  const match = agents.find(agent => agent.agentId === candidate.agentId && agent.owned)
+  const match = agents.find(agent => agent.agentId === candidate.agentId && isUsableExpert(agent))
   if (!match) return null
   return {
     teamId: team.teamId,
@@ -1249,7 +1250,7 @@ async function pickAlternateExpert(
     if (!(rt.agentsByTeam[cand.teamId]?.length)) {
       await loadAgentsForTeam($, rt, cand.teamId, false).catch(() => {})
     }
-    const found = (rt.agentsByTeam[cand.teamId] ?? []).find(a => a.owned && a.agentId === cand.agentId)
+    const found = (rt.agentsByTeam[cand.teamId] ?? []).find(a => isUsableExpert(a) && a.agentId === cand.agentId)
     if (!found) return null
     return {
       teamId: cand.teamId,
@@ -1272,7 +1273,7 @@ async function pickAlternateExpert(
 
   // 3. Next owned expert in active team.
   if (activeTeamId !== '') {
-    const activeOwned = (rt.agentsByTeam[activeTeamId] ?? []).filter(a => a.owned && a.agentId !== excludeId)
+    const activeOwned = (rt.agentsByTeam[activeTeamId] ?? []).filter(a => isUsableExpert(a) && a.agentId !== excludeId)
     if (activeOwned[0]) {
       return {
         teamId: activeTeamId,
@@ -1287,7 +1288,7 @@ async function pickAlternateExpert(
   if (rt.teams.length > 1) {
     await ensureAllTeamsLoaded($, rt, 6)
     for (const team of rt.teams) {
-      const other = (rt.agentsByTeam[team.teamId] ?? []).find(a => a.owned && a.agentId !== excludeId)
+      const other = (rt.agentsByTeam[team.teamId] ?? []).find(a => isUsableExpert(a) && a.agentId !== excludeId)
       if (other) {
         return {
           teamId: team.teamId,
@@ -1385,12 +1386,12 @@ async function askFirstTurnInAskOnlyHost(
   }
 
   let alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => a.owned).length
+  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a)).length
   const computeHasMoreExperts = () => {
     const knownOwnedIds = new Set<string>()
     for (const list of Object.values(rt.agentsByTeam)) {
       for (const agent of list) {
-        if (agent.owned) knownOwnedIds.add(agent.agentId)
+        if (isUsableExpert(agent)) knownOwnedIds.add(agent.agentId)
       }
     }
     return knownOwnedIds.size > (recommended && alternate ? 2 : recommended ? 1 : 0) || rt.teams.length > 1
@@ -1470,7 +1471,7 @@ async function askFirstTurnInAskOnlyHost(
         await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
       }
       alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => a.owned).length
+      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a)).length
       hasMoreExperts = computeHasMoreExperts()
       continue
     }
@@ -1625,7 +1626,7 @@ async function askFirstTurnInAskOnlyHost(
     const rawItems = searchQuery !== ''
       ? filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, searchQuery)
       : [...(rt.agentsByTeam[currentTeamId] ?? [])]
-        .filter(agent => agent.owned)
+        .filter(agent => isUsableExpert(agent))
         .sort((a, b) => {
           const ra = recentOrder.get(a.agentId) ?? 999
           const rb = recentOrder.get(b.agentId) ?? 999
@@ -1647,10 +1648,11 @@ async function askFirstTurnInAskOnlyHost(
     const options: string[] = []
     const usedLabels = new Set<string>()
     for (const item of pageItems) {
+      const sharedTag = !item.agent.owned ? msg(rt.locale, '（共享）', ' (shared)') : ''
       const tag = recommended && item.agent.agentId === recommended.agentId
         ? msg(rt.locale, '（推荐）', ' (Recommended)')
         : ''
-      let label = `${truncate(item.agent.name, 22)}${item.crossTeam ? ` · ${truncate(item.teamName, 12)}` : ''}${tag}`
+      let label = `${truncate(item.agent.name, 22)}${sharedTag}${item.crossTeam ? ` · ${truncate(item.teamName, 12)}` : ''}${tag}`
       if (usedLabels.has(label)) {
         label = `${truncate(item.agent.name, 16)} · ${truncate(item.teamName, 12)} (${item.agent.agentId.slice(-4)})`
       }
@@ -2044,10 +2046,10 @@ async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string
     await update($, uiAtom, prev => ({ ...prev, error: 'Selected agent is no longer available.' }))
     return
   }
-  if (!agent.owned) {
+  if (!isUsableExpert(agent)) {
     await update($, uiAtom, prev => ({
       ...prev,
-      error: msg(prev.locale, '只能选择当前 User Key 名下拥有的专家', 'Only experts owned by your user key can be selected'),
+      error: msg(prev.locale, '仅可选择本人创建或团队共享的专家', 'Only experts you own or team-shared experts can be selected'),
     }))
     return
   }
@@ -3592,7 +3594,7 @@ export const register: Register = (on, options) => {
           if (query !== '') {
             const matches = filterAgents({ teams, agentsByTeam }, activeTeamId, query)
             if (matches.length === 0) {
-              lines.push(`未找到匹配「${query}」的本人名下专家。`)
+              lines.push(`未找到匹配「${query}」的可用专家（本人创建或团队共享）。`)
             } else {
               lines.push(`匹配「${query}」的专家（共 ${matches.length} 位）：`)
               for (const item of matches.slice(0, 20)) {
@@ -3602,7 +3604,7 @@ export const register: Register = (on, options) => {
             }
           } else {
             for (const team of teams) {
-              const owned = (agentsByTeam[team.teamId] ?? []).filter(a => a.owned)
+              const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a))
               lines.push(`团队：${team.name}（${team.teamId}，本人专家 ${owned.length} 位）`)
               for (const agent of owned.slice(0, 20)) {
                 const currentMark = rt.selection?.agentId === agent.agentId && !rt.sessionSkipped ? ' [当前]' : ''
@@ -3644,7 +3646,7 @@ export const register: Register = (on, options) => {
           const needleLower = rawTarget.toLowerCase()
           let picked: AgentMemorySelection | null = null
           for (const team of targetTeams) {
-            const owned = (agentsByTeam[team.teamId] ?? []).filter(a => a.owned)
+            const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a))
             const exact = owned.find(a => a.agentId === rawTarget || a.name.toLowerCase() === needleLower)
             if (exact) {
               picked = { teamId: team.teamId, teamName: team.name, agentId: exact.agentId, agentName: exact.name }
@@ -3664,7 +3666,7 @@ export const register: Register = (on, options) => {
             }
           }
           if (!picked) {
-            throw new Error(`未找到匹配「${rawTarget}」的本人名下专家，请先调用 am_expert_list 查看可用列表。`)
+            throw new Error(`未找到匹配「${rawTarget}」的可用专家（本人创建或团队共享），请先调用 am_expert_list 查看可用列表。`)
           }
           await applySelection($, rt, picked, { persist: true, updateLastLocal: saveToWorkspace })
           const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
@@ -4261,7 +4263,7 @@ export const register: Register = (on, options) => {
         const owned = agents.filter(agent => agent.owned)
         lines.push(`• ${team.name} (${team.teamId})`)
         if (owned.length === 0) {
-          lines.push(msg(locale, '  (无本人名下专家)', '  (no owned experts)'))
+          lines.push(msg(locale, '  (无可用专家)', '  (no usable experts)'))
         } else {
           for (const agent of owned) {
             const mark = rt.selection?.agentId === agent.agentId ? '*' : '-'
@@ -4313,7 +4315,7 @@ export const register: Register = (on, options) => {
         const list = matches.slice(0, 8).map(item => `- ${item.teamName} / ${item.agentName} (${item.agentId})`).join('\n')
         return { text: msg(locale, `匹配到多个专家，请更精确指定：\n${list}`, `Multiple matches found; please be more specific:\n${list}`) }
       }
-      return { text: msg(locale, `未找到匹配「${arg}」的本人名下专家。`, `No owned expert matching "${arg}".`) }
+      return { text: msg(locale, `未找到匹配「${arg}」的可用专家（本人创建或团队共享）。`, `No owned expert matching "${arg}".`) }
     }
 
     return {
