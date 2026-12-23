@@ -2,6 +2,11 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.5-beta.1] - 2026-12-23
+
+### Fixed
+- **Bare `/expert` in Ask-Only hosts (Orca Bot Chat / T3 Code)**: it tried to open the right-side Pane, which Ask-Only hosts cannot render — the engine terminated the session with `waiting for input in a terminal pane`. It now opens the 4-option expert picker directly (Recommended / Recent / More experts / Skip); when the session is inactive (e.g. workspace outside the allowlist or not configured) it returns plain-text diagnostics (current workspace, rejection reason, allowlist) so the command never crashes.
+
 ## [1.0.4] - 2026-12-21
 
 ### Added

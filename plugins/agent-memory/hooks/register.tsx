@@ -3820,6 +3820,43 @@ export const register: Register = (on, options) => {
     const rawArgs = e.args.trim()
 
     if (rawArgs === '' || rawArgs === 'open') {
+      // Ask-Only 宿主（Orca Bot Chat / T3 Code 等）没有 Pane，裸开面板会让引擎以
+      // "waiting for input in a terminal pane" 终止会话：改为直接弹 4 选项专家选择器；
+      // 未激活（如白名单外目录或未配置）时输出文本诊断，保证命令永远可用。
+      if (rt.askOnlyHost) {
+        if (!rt.configured || !isEndpointActive(rt)) {
+          const allAllow = [...new Set([...rt.config.allowedWorkspaces, ...rt.allowedWorkspaces])]
+          return {
+            text: [
+              msg(locale, `当前目录：${rt.workspaceKey || '(未知)'}`, `Current workspace: ${rt.workspaceKey || '(unknown)'}`),
+              msg(
+                locale,
+                `状态：${rt.endpointActive ? '已启用' : `未启用（${rt.endpointReason}）`}`,
+                `Status: ${rt.endpointActive ? 'active' : `inactive (${rt.endpointReason})`}`,
+              ),
+              rt.configured
+                ? ''
+                : msg(locale, 'Agent Memory 尚未配置：请在插件设置中填写 Hub URL 与 User Key。', 'Agent Memory is not configured: set Hub URL and User Key in plugin settings.'),
+              msg(
+                locale,
+                `启用清单（空=默认全部启用）：${allAllow.length > 0 ? allAllow.join(', ') : '(空)'}`,
+                `Allowlist (empty = all enabled): ${allAllow.length > 0 ? allAllow.join(', ') : '(empty)'}`,
+              ),
+              msg(
+                locale,
+                '当前会话未激活，无法弹出专家选择器：请将目录加入启用清单后重新运行 /expert，或直接发送消息进入普通会话。',
+                'This session is inactive: allowlist the directory and rerun /expert, or just chat without team assets.',
+              ),
+            ].filter(Boolean).join('\n'),
+          }
+        }
+        await askFirstTurnInAskOnlyHost($, rt)
+        return {
+          text: rt.selection
+            ? msg(locale, `已选择专家：${rt.selection.agentName}`, `Expert selected: ${rt.selection.agentName}`)
+            : msg(locale, '已保持当前会话设置（未选择专家）。', 'Kept the current session setup (no expert selected).'),
+        }
+      }
       await openPaneAction($, rt, 'experts')
       return { text: msg(locale, '已打开 Agent Memory 专家面板。', 'Opened Agent Memory panel.') }
     }

@@ -2725,3 +2725,89 @@ test('truncateVisual measures CJK display width so long Chinese names fit the se
   expect(plainText).toContain('…')
   expect(plainText.startsWith('database')).toBe(true)
 })
+
+// ── /expert in Ask-Only hosts: 4-option picker instead of Pane (no terminal-pane crash) ──
+
+test('Ask-Only host: bare /expert opens the 4-option expert picker instead of a Pane', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenQuestions: Array<{ question: string; options: string[] }> = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    const opts = (first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label))
+    seenQuestions.push({ question: q, options: opts })
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联「MySQL专家」（推荐）' } },
+      text: `User has answered your questions: "${q}"="关联「MySQL专家」（推荐）"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-expert-cmd-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      LANG: 'C.UTF-8',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.command.run(expertCmd(''))
+  // 弹出 4 选项专家选择器（推荐 / 常用 / 更多 / 不关联），而不是开 Pane
+  expect(seenQuestions.length).toBe(1)
+  expect(seenQuestions[0]!.options).toEqual([
+    '关联「MySQL专家」（推荐）',
+    '关联「PG专家」（常用）',
+    '更多专家（列表 / 切团队 / 搜索）',
+    '不关联（普通会话）',
+  ])
+  expect(String(res.text)).toContain('已选择专家：MySQL专家')
+  expect(h.openedPanes.length).toBe(0)
+})
+
+test('Ask-Only host: bare /expert in a blocked workspace returns text diagnostics instead of crashing', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-expert-blocked-1',
+    root: () => '/Users/dev/Data/Outside',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      HOME: '/Users/dev',
+    },
+    localFiles: {
+      '/Users/dev/.claude/settings.json': crossIdentitySettings,
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/dev/Data/Outside', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.command.run(expertCmd(''))
+  const text = String(res.text)
+  // 白名单外：文本诊断（当前目录 + 未启用原因 + 白名单），绝不开 Pane、绝不弹 ask
+  expect(text).toContain('/Users/dev/Data/Outside')
+  expect(text).toContain('workspace-not-allowed')
+  expect(text).toContain('/Users/example/Code/work')
+  expect(h.openedPanes.length).toBe(0)
+})
+
+test('Desktop entrypoint: bare /expert still opens the Pane (regression)', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-expert-cmd-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      CLAUDE_AGENT_SDK_VERSION: '1.0.0',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const res = await $.command.run(expertCmd(''))
+  expect(h.openedPanes).toContain('agent-memory')
+  expect(String(res.text)).toContain('已打开 Agent Memory 专家面板')
+})
