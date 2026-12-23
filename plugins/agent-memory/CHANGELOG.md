@@ -2,6 +2,11 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.5-beta.4] - 2026-12-23
+
+### Fixed
+- **Shared tag spacing in the expert dropdown**: the「共享 / shared」tag rendered flush against the expert name (e.g. `default-agent-wuguanfengshared`); it now has a leading space and its width is reserved in the row truncation budget.
+
 ## [1.0.5-beta.3] - 2026-12-23
 
 ### Fixed

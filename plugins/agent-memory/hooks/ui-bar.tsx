@@ -607,7 +607,7 @@ export function renderAbovePromptBar({
                 const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === teamId
                 const isDef = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === teamId
                 const teamPrefix = crossTeam && teamName !== '' ? `${truncate(teamName, 14)} / ` : ''
-                const badgeReserve = (active && isDef) ? 18 : (active || isDef) ? 10 : 2
+                const badgeReserve = (active && isDef) ? 18 : (active || isDef) ? 10 : (!agent.owned ? 8 : 2)
                 const nameText = truncate(agent.name, Math.max(40, rowCharBudget - badgeReserve - teamPrefix.length))
                 const descBudget = Math.max(0, rowCharBudget - badgeReserve - teamPrefix.length - nameText.length - 2)
                 const desc = agent.description && descBudget >= 8 ? truncate(agent.description, descBudget) : ''
@@ -632,7 +632,7 @@ export function renderAbovePromptBar({
                           {nameText}
                         </Text>
                         {!agent.owned && (
-                          <Text color="claude" size="caption">{msg(locale, '共享', 'shared')}</Text>
+                          <Text color="claude" size="caption">{msg(locale, ' 共享', ' shared')}</Text>
                         )}
                         {desc !== '' && (
                           <Text dimColor size="caption" wrap="truncate">{`  ${desc}`}</Text>
