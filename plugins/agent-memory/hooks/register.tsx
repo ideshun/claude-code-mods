@@ -3605,11 +3605,12 @@ export const register: Register = (on, options) => {
           } else {
             for (const team of teams) {
               const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a))
-              lines.push(`团队：${team.name}（${team.teamId}，本人专家 ${owned.length} 位）`)
+              lines.push(`团队：${team.name}（${team.teamId}，可用专家 ${owned.length} 位，含团队共享）`)
               for (const agent of owned.slice(0, 20)) {
                 const currentMark = rt.selection?.agentId === agent.agentId && !rt.sessionSkipped ? ' [当前]' : ''
+                const sharedMark = !agent.owned ? ' [共享]' : ''
                 const desc = agent.description ? ` — ${truncate(agent.description, 100)}` : ''
-                lines.push(`  - ${agent.name} (${agent.agentId})${currentMark}${desc}`)
+                lines.push(`  - ${agent.name}${sharedMark} (${agent.agentId})${currentMark}${desc}`)
               }
             }
           }

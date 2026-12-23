@@ -2,6 +2,11 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [1.0.5-beta.3] - 2026-12-23
+
+### Fixed
+- **`am_expert_list` output tags shared experts**: rows now mark teammates' team-shared experts with `[共享]` and the per-team header reads「可用专家 N 位，含团队共享」(previously said "本人专家" even after shared experts became listable).
+
 ## [1.0.5-beta.2] - 2026-12-23
 
 ### Added
