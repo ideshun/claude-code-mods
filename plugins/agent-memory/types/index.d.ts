@@ -298,6 +298,7 @@ export type AgentMemoryUiState = {
   endpointReason: string
   sessionSkipped: boolean
   firstTurnAsking: boolean
+  firstTurnAborted?: boolean
   loading: boolean
   error: string
   proxyWarning: string

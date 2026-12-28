@@ -117,7 +117,7 @@ export function filterAgents(
     if (team.teamId === activeTeamId) continue
     const agents = catalog.agentsByTeam[team.teamId] ?? []
     for (const agent of agents) {
-      if (!agent.owned) continue
+      if (!isUsableExpert(agent, includeShared)) continue
       const rank = matchRank(needle, agent.name, `${agent.description} ${agent.agentId} ${team.name}`)
       if (rank !== null) {
         crossMatches.push({
@@ -539,7 +539,7 @@ export function renderAbovePromptBar({
                 submitLabel="↵"
                 onInput={value => void actions.setBarSearch(value)}
                 onSubmit={value => {
-                  const top = filterAgents(catalog, activeTeamId, value)[0]
+                  const top = filterAgents(catalog, activeTeamId, value, config.loadTeamSharedExperts)[0]
                   if (top) void actions.selectAgent(top.teamId, top.agent.agentId)
                 }}
               />

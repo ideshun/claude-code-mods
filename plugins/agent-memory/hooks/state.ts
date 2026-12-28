@@ -45,6 +45,7 @@ export const initialUiState: AgentMemoryUiState = {
   endpointReason: '',
   sessionSkipped: false,
   firstTurnAsking: false,
+  firstTurnAborted: false,
   loading: false,
   error: '',
   proxyWarning: '',

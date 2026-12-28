@@ -154,6 +154,8 @@ type Runtime = {
   initReady: Promise<void> | null
   /** workspaceKey 仍指向 Desktop 备用工作区（spare-*）时为 true，等待 relocate 后自动纠正。 */
   workspaceKeyStale: boolean
+  /** 正在进行的 spare 工作区恢复（含 refreshEndpointContext），并发 hook 共享等待，避免 prompt.submit 在激活重判定前提前读到 endpointActive=false。 */
+  workspaceRecoverInFlight: Promise<boolean> | null
   projectName: string
   mainWorkspaceKey: string
   mainProjectName: string
@@ -168,6 +170,8 @@ type Runtime = {
   ignoredWorkspaces: string[]
   knownWorkspaces: string[]
   firstTurnConfirmed: boolean
+  firstTurnAsking: boolean
+  firstTurnAborted: boolean
   sessionSkipped: boolean
   pendingPrompt: string
   pendingPromptAutoSend: boolean
@@ -282,38 +286,50 @@ async function refreshWorkspaceIfStale($: EngineInterface, rt: Runtime): Promise
   try {
     const cwdNow = (await $.session.cwd()).trim()
     if (cwdNow === '' || isSpareWorkspace(cwdNow)) return false
-    if (normalizeWorkspaceRule(cwdNow) === normalizeWorkspaceRule(rt.workspaceKey)) {
-      rt.workspaceKeyStale = false
-      return false
-    }
     const info = normalizeWorkspacePath(cwdNow)
     if (info.key === '') return false
-    rt.workspaceKey = info.key
-    rt.projectName = info.name
-    rt.workspaceKeyStale = false
-    const ctx = await loadWorkspaceContext($, info.key)
-    rt.mainWorkspaceKey = ctx.mainWorkspaceKey
-    rt.mainProjectName = ctx.mainProjectName
-    rt.localConfig = ctx.localConfig
-    rt.botName = ctx.botName
-    await update($, uiAtom, prev => ({ ...prev, currentWorkspace: info.key }))
-    await amDebugLog($, 'workspace-recovered', { from: 'spare', to: info.key })
+    const changed = normalizeWorkspaceRule(info.key) !== normalizeWorkspaceRule(rt.workspaceKey)
+    if (changed) {
+      rt.workspaceKey = info.key
+      rt.projectName = info.name
+      const ctx = await loadWorkspaceContext($, info.key)
+      rt.mainWorkspaceKey = ctx.mainWorkspaceKey
+      rt.mainProjectName = ctx.mainProjectName
+      rt.localConfig = ctx.localConfig
+      rt.botName = ctx.botName
+    }
+    await update($, uiAtom, prev => ({ ...prev, currentWorkspace: info.key })).catch(() => {})
+    if (changed) {
+      await amDebugLog($, 'workspace-recovered', { from: 'spare', to: info.key })
+    }
     return true
   } catch {
     return false
   }
 }
 
+async function runStaleWorkspaceRecovery($: EngineInterface, rt: Runtime): Promise<boolean> {
+  if (!rt.workspaceKeyStale) return false
+  const recovered = await refreshWorkspaceIfStale($, rt)
+  if (!recovered) return false
+  await refreshEndpointContext($, rt, { syncIfActivated: true })
+  rt.workspaceKeyStale = false
+  safeInvalidateUi($)
+  return true
+}
+
 /**
- * Desktop 备用工作区纠正：UI 附着、草稿变化、滚轮滚动时尽快恢复真实项目目录，
- * 覆盖"延迟定时器未执行 / relocate 晚于 4 秒"的场景（stale 时才有动作，开销可忽略）。
+ * Desktop 备用工作区纠正：共享单飞 promise，确保并发到达的 session.attach / ui.render /
+ * prompt.submit / prompt.compose 都等待 workspace 恢复与 refreshEndpointContext 完成后再判定激活状态。
  */
-async function recoverStaleWorkspace($: EngineInterface, rt: Runtime): Promise<void> {
-  if (!rt.workspaceKeyStale) return
-  if (await refreshWorkspaceIfStale($, rt)) {
-    await refreshEndpointContext($, rt, { syncIfActivated: true })
-    safeInvalidateUi($)
-  }
+async function recoverStaleWorkspace($: EngineInterface, rt: Runtime): Promise<boolean> {
+  if (rt.workspaceRecoverInFlight) return rt.workspaceRecoverInFlight
+  if (!rt.workspaceKeyStale) return false
+  const run = runStaleWorkspaceRecovery($, rt)
+  rt.workspaceRecoverInFlight = run.finally(() => {
+    if (rt.workspaceRecoverInFlight === run) rt.workspaceRecoverInFlight = null
+  })
+  return rt.workspaceRecoverInFlight
 }
 
 /**
@@ -332,15 +348,20 @@ async function waitForInitReady(rt: Runtime, timeoutMs = 8000): Promise<void> {
 // ── 飞行记录仪：把激活判定与渲染事件的关键状态落盘到 ~/.agent-memory-debug.log ──
 let debugLogHome = ''
 let debugLastRenderState = ''
+let debugLogQueue: Promise<void> = Promise.resolve()
 const amDebugLogPath = () => `${debugLogHome.replace(/\/+$/, '')}/.agent-memory-debug.log`
 export const amDebugLog = async ($: EngineInterface, event: string, data: Record<string, unknown>): Promise<void> => {
+  if (debugLogHome === '') return
+  if (event === 'render:AbovePrompt') {
+    const state = JSON.stringify(data)
+    if (state === debugLastRenderState) return
+    debugLastRenderState = state
+  }
+  const prevTurn = debugLogQueue
+  let release!: () => void
+  debugLogQueue = new Promise<void>(resolve => { release = resolve })
+  await prevTurn
   try {
-    if (debugLogHome === '') return
-    if (event === 'render:AbovePrompt') {
-      const state = JSON.stringify(data)
-      if (state === debugLastRenderState) return
-      debugLastRenderState = state
-    }
     const path = amDebugLogPath()
     let prev = ''
     try {
@@ -352,6 +373,8 @@ export const amDebugLog = async ($: EngineInterface, event: string, data: Record
     await $.fs.write(path, `${prev}${line}`)
   } catch {
     // 诊断失败不影响主流程
+  } finally {
+    release()
   }
 }
 
@@ -789,6 +812,8 @@ async function applySelection(
   if (teamChanged) rt.activeTask = null
   rt.activeTeamId = stamped.teamId
   rt.firstTurnConfirmed = true
+  rt.firstTurnAsking = false
+  rt.firstTurnAborted = false
   rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
@@ -810,6 +835,8 @@ async function applySelection(
     barSearch: '',
     barScrollOffset: 0,
     editingPrompt: false,
+    firstTurnAsking: false,
+    firstTurnAborted: false,
     sessionSkipped: false,
     error: '',
   }))
@@ -1312,212 +1339,83 @@ function isAskTeamKeyword(answer: string): boolean {
   return lower === 'team' || lower === 'teams' || lower === '团队' || lower.startsWith('切换团队')
 }
 
-async function askFirstTurnInAskOnlyHost(
+function isAskAbortedError(errText: string): boolean {
+  return /\babort(?:ed)?\b|request interrupted/i.test(errText)
+}
+
+function isAskDismissedError(errText: string): boolean {
+  return /dismiss|cancel|declin|escap/i.test(errText)
+}
+
+async function collapseBarAfterAskAbort($: EngineInterface, rt: Runtime): Promise<void> {
+  rt.firstTurnAsking = false
+  rt.firstTurnAborted = true
+  rt.barPicker = 'none'
+  rt.barSearch = ''
+  rt.barScrollOffset = 0
+  rt.pendingPrompt = ''
+  rt.pendingPromptAutoSend = false
+  await update($, uiAtom, prev => ({
+    ...prev,
+    barPicker: 'none' as const,
+    barSearch: '',
+    barScrollOffset: 0,
+    firstTurnAsking: false,
+    firstTurnAborted: true,
+    pendingPrompt: '',
+    pendingPromptAutoSend: false,
+  })).catch(() => {})
+  safeInvalidateUi($)
+}
+
+async function handleFirstTurnAskError(
   $: EngineInterface,
   rt: Runtime,
-): Promise<{ action: 'continue' | 'continue-auto' }> {
-  const header = msg(rt.locale, '团队资产', 'Agent Memory')
-
-  const bindAndContinue = async (picked: AgentMemorySelection, updateLastLocal: boolean) => {
-    await applySelection($, rt, picked, { persist: true, updateLastLocal })
-    safeInvalidatePromptContext($)
-    return { action: 'continue' as const }
+  error: unknown,
+  isAskOnly: boolean,
+): Promise<{ action: 'continue' | 'continue-auto' | 'aborted' | 'fallback-confirm' }> {
+  const errText = errorMessage(error)
+  await amDebugLog($, 'ask:error', { err: errText, askOnlyHost: isAskOnly, headlessHost: rt.headlessHost })
+  try {
+    $.ui.log(`agent-memory first-turn ui.ask rejected${isAskOnly ? ' (ask-only)' : ''}: ${errText}`, { to: 'debug' })
+  } catch {
+    // ignore if debug logging unavailable
   }
-
-  const handleAskError = async (error: unknown): Promise<{ action: 'continue' | 'continue-auto' }> => {
-    const errText = errorMessage(error)
-    try {
-      $.ui.log(`agent-memory first-turn ui.ask rejected (ask-only): ${errText}`, { to: 'debug' })
-    } catch {
-      // ignore if debug logging unavailable
-    }
-    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
-      await clearSelectionAction($, rt)
-      return { action: 'continue' }
-    }
+  if (isAskAbortedError(errText)) {
+    await collapseBarAfterAskAbort($, rt)
+    return { action: 'aborted' }
+  }
+  if (isAskDismissedError(errText)) {
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+  if (isAskOnly || rt.headlessHost) {
     return { action: 'continue-auto' }
   }
+  return { action: 'fallback-confirm' }
+}
 
-  // Always wait for any in-flight catalog sync and force-retry once using prompt.submit's fresh `$`
-  // if teams are still empty (e.g. session.start hydrated a cached selection before sync finished, or hit a transient glitch).
-  if (rt.syncInFlight) {
-    await rt.syncInFlight.catch(() => {})
-  }
-  if (rt.teams.length === 0) {
-    await syncCatalog($, rt, true).catch(() => {})
-  }
-
-  // If the Hub is still unreachable or returned no teams/experts AND we have no cached recommendation,
-  // offer a clean 2-option Retry / Skip card with the actual error reason (never an empty `Team ""` loop).
-  for (let retry = 0; rt.teams.length === 0 && !rt.selection && retry < 3; retry++) {
-    const retryLabel = msg(rt.locale, '重试连接 Agent Memory', 'Retry connecting to Agent Memory')
-    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
-    const reason = rt.lastSyncError
-      ? msg(rt.locale, `（${formatCompactSyncError(rt.lastSyncError)}）`, ` (${formatCompactSyncError(rt.lastSyncError)})`)
-      : ''
-    const question = msg(
-      rt.locale,
-      `暂时无法加载 Agent Memory 专家列表${reason}。是否重试连接，或跳过以普通会话继续？`,
-      `Unable to load Agent Memory experts${reason}. Retry connecting or skip for a plain session?`,
-    )
-    let answer: string
-    try {
-      answer = (await $.ui.ask(question, { header, options: [retryLabel, skipLabel] })).trim()
-    } catch (error) {
-      return handleAskError(error)
-    }
-    if (answer === retryLabel || /^retry|重试/i.test(answer)) {
-      await syncCatalog($, rt, true).catch(() => {})
-      continue
-    }
-    await clearSelectionAction($, rt)
-    return { action: 'continue' }
-  }
-
-  if (rt.teams.length === 0 && !rt.selection) {
-    await clearSelectionAction($, rt)
-    return { action: 'continue' }
-  }
-
-  let recommended = rt.selection
-  let currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
-  if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
-    await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
-  }
-
-  let alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
-  const computeHasMoreExperts = () => {
-    const knownOwnedIds = new Set<string>()
-    for (const list of Object.values(rt.agentsByTeam)) {
-      for (const agent of list) {
-        if (isUsableExpert(agent, rt.config.loadTeamSharedExperts)) knownOwnedIds.add(agent.agentId)
-      }
-    }
-    return knownOwnedIds.size > (recommended && alternate ? 2 : recommended ? 1 : 0) || rt.teams.length > 1
-  }
-  let hasMoreExperts = computeHasMoreExperts()
-
-  let mode: 'list' | 'teams' = 'list'
-  let searchQuery = ''
+async function runAskExpertBrowser(
+  $: EngineInterface,
+  rt: Runtime,
+  opts: {
+    header: string
+    recommended: AgentMemorySelection | null
+    alternate: AgentMemorySelection | null
+    initialTeamId: string
+    initialMode: 'list' | 'teams'
+    initialSearch: string
+    initialNotice: string
+    isAskOnly: boolean
+  },
+): Promise<{ action: 'continue' | 'continue-auto' | 'aborted' | 'fallback-confirm' }> {
+  const { header, recommended, alternate, isAskOnly } = opts
+  let currentTeamId = opts.initialTeamId
+  let mode: 'list' | 'teams' = opts.initialMode
+  let searchQuery = opts.initialSearch
   let page = 0
-  let notice = ''
+  let notice = opts.initialNotice
 
-  // Step 1: up to 4-option quick confirmation screen when a recommended expert exists.
-  // If catalog sync failed while a cached recommendation exists (`rt.teams.length === 0`),
-  // ALWAYS surface the exact sync error and a "Retry loading experts" option instead of silently hiding switching!
-  for (let step1Attempt = 0; recommended && step1Attempt < 4; step1Attempt++) {
-    const catalogUnavailable = rt.teams.length === 0
-    const recLabel = msg(
-      rt.locale,
-      `关联「${truncate(recommended.agentName, 20)}」（推荐）`,
-      `Use "${truncate(recommended.agentName, 20)}" (Recommended)`,
-    )
-    const altLabel = !catalogUnavailable && alternate
-      ? msg(
-        rt.locale,
-        `关联「${truncate(alternate.agentName, 20)}」（常用）`,
-        `Use "${truncate(alternate.agentName, 20)}" (Recent)`,
-      )
-      : ''
-    const moreLabel = msg(rt.locale, '更多专家（列表 / 切团队 / 搜索）', 'More experts (Browse / Teams / Search)')
-    const retryCatalogLabel = msg(rt.locale, '重试加载更多专家（切换 / 浏览）', 'Retry loading experts (Switch / Browse)')
-    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
-
-    const options: string[] = [recLabel]
-    if (altLabel !== '' && altLabel !== recLabel) options.push(altLabel)
-    if (catalogUnavailable) {
-      options.push(retryCatalogLabel)
-    } else if (hasMoreExperts) {
-      options.push(moreLabel)
-    }
-    options.push(skipLabel)
-
-    const syncWarn = catalogUnavailable
-      ? msg(
-        rt.locale,
-        `；专家目录拉取失败${rt.lastSyncError ? `：${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
-        `; failed to load expert catalog${rt.lastSyncError ? `: ${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
-      )
-      : ''
-    const question = msg(
-      rt.locale,
-      `是否关联 Agent Memory 团队资产？（推荐：${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}；也可直接在下方输入关键词搜索专家）`,
-      `Connect Agent Memory team assets? (Recommended: ${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}; or type a keyword below to search)`,
-    )
-
-    let answer: string
-    try {
-      answer = (await $.ui.ask(question, { header, options })).trim()
-    } catch (error) {
-      return handleAskError(error)
-    }
-
-    if (answer === recLabel) {
-      return bindAndContinue(recommended, false)
-    }
-    if (alternate && answer === altLabel) {
-      return bindAndContinue(alternate, true)
-    }
-    if (answer === skipLabel || isAskSkipKeyword(answer)) {
-      await clearSelectionAction($, rt)
-      return { action: 'continue' }
-    }
-    if (answer === retryCatalogLabel || /^retry|重试/i.test(answer)) {
-      await syncCatalog($, rt, true).catch(() => {})
-      recommended = rt.selection ?? recommended
-      currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
-      if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
-        await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
-      }
-      alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
-      hasMoreExperts = computeHasMoreExperts()
-      continue
-    }
-    if (answer === moreLabel) {
-      mode = 'list'
-      searchQuery = ''
-      page = 0
-      break
-    }
-    if (isAskTeamKeyword(answer) && rt.teams.length > 1) {
-      mode = 'teams'
-      page = 0
-      break
-    }
-    if (rt.teams.length === 0) {
-      await syncCatalog($, rt, true).catch(() => {})
-    }
-    await ensureAllTeamsLoaded($, rt)
-    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
-    const first = hits[0]
-    if (first && (hits.length === 1 || first.score === 0)) {
-      return bindAndContinue({
-        teamId: first.teamId,
-        teamName: first.teamName,
-        agentId: first.agent.agentId,
-        agentName: first.agent.name,
-      }, true)
-    }
-    if (hits.length > 1) {
-      mode = 'list'
-      searchQuery = answer
-      page = 0
-      break
-    }
-    mode = 'list'
-    searchQuery = ''
-    page = 0
-    notice = msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的专家。`, `No expert matched "${truncate(answer, 20)}".`)
-    break
-  }
-
-  if (!recommended && activeOwnedCount === 0 && rt.teams.length > 1) {
-    await ensureAllTeamsLoaded($, rt)
-  }
-
-  // Step 2+: Paginated in-place $.ui.ask browser / team switcher / live search (0 { drop }, 0 model tokens).
   const recentOrder = new Map<string, number>()
   if (recommended) recentOrder.set(recommended.agentId, 0)
   if (alternate) recentOrder.set(alternate.agentId, 1)
@@ -1554,7 +1452,7 @@ async function askFirstTurnInAskOnlyHost(
       try {
         answer = (await $.ui.ask(question, { header, options })).trim()
       } catch (error) {
-        return handleAskError(error)
+        return handleFirstTurnAskError($, rt, error, isAskOnly)
       }
       notice = ''
 
@@ -1598,12 +1496,14 @@ async function askFirstTurnInAskOnlyHost(
       await ensureAllTeamsLoaded($, rt)
       const expertHits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
       if (expertHits[0] && (expertHits.length === 1 || expertHits[0].score === 0)) {
-        return bindAndContinue({
+        await applySelection($, rt, {
           teamId: expertHits[0].teamId,
           teamName: expertHits[0].teamName,
           agentId: expertHits[0].agent.agentId,
           agentName: expertHits[0].agent.name,
-        }, true)
+        }, { persist: true, updateLastLocal: true })
+        safeInvalidatePromptContext($)
+        return { action: 'continue' }
       }
       if (expertHits.length > 1) {
         mode = 'list'
@@ -1719,18 +1619,20 @@ async function askFirstTurnInAskOnlyHost(
     try {
       answer = (await $.ui.ask(question, { header, options })).trim()
     } catch (error) {
-      return handleAskError(error)
+      return handleFirstTurnAskError($, rt, error, isAskOnly)
     }
     notice = ''
 
     const pickedItem = itemOptionMap.get(answer)
     if (pickedItem) {
-      return bindAndContinue({
+      await applySelection($, rt, {
         teamId: pickedItem.teamId,
         teamName: pickedItem.teamName,
         agentId: pickedItem.agent.agentId,
         agentName: pickedItem.agent.name,
-      }, true)
+      }, { persist: true, updateLastLocal: true })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
     }
     if (answer === refreshLabel) {
       await syncCatalog($, rt, true).catch(() => {})
@@ -1772,12 +1674,14 @@ async function askFirstTurnInAskOnlyHost(
     const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
     const first = hits[0]
     if (first && (hits.length === 1 || first.score === 0)) {
-      return bindAndContinue({
+      await applySelection($, rt, {
         teamId: first.teamId,
         teamName: first.teamName,
         agentId: first.agent.agentId,
         agentName: first.agent.name,
-      }, true)
+      }, { persist: true, updateLastLocal: true })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
     }
     if (hits.length > 1) {
       searchQuery = answer
@@ -1790,29 +1694,244 @@ async function askFirstTurnInAskOnlyHost(
   return { action: 'continue-auto' }
 }
 
+async function askFirstTurnInAskOnlyHost(
+  $: EngineInterface,
+  rt: Runtime,
+): Promise<{ action: 'continue' | 'continue-auto' | 'aborted' }> {
+  const header = msg(rt.locale, '团队资产', 'Agent Memory')
+
+  // Always wait for any in-flight catalog sync and force-retry once using prompt.submit's fresh `$`
+  // if teams are still empty (e.g. session.start hydrated a cached selection before sync finished, or hit a transient glitch).
+  if (rt.syncInFlight) {
+    await rt.syncInFlight.catch(() => {})
+  }
+  if (rt.teams.length === 0) {
+    await syncCatalog($, rt, true).catch(() => {})
+  }
+
+  // If the Hub is still unreachable or returned no teams/experts AND we have no cached recommendation,
+  // offer a clean 2-option Retry / Skip card with the actual error reason (never an empty `Team ""` loop).
+  for (let retry = 0; rt.teams.length === 0 && !rt.selection && retry < 3; retry++) {
+    const retryLabel = msg(rt.locale, '重试连接 Agent Memory', 'Retry connecting to Agent Memory')
+    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+    const reason = rt.lastSyncError
+      ? msg(rt.locale, `（${formatCompactSyncError(rt.lastSyncError)}）`, ` (${formatCompactSyncError(rt.lastSyncError)})`)
+      : ''
+    const question = msg(
+      rt.locale,
+      `暂时无法加载 Agent Memory 专家列表${reason}。是否重试连接，或跳过以普通会话继续？`,
+      `Unable to load Agent Memory experts${reason}. Retry connecting or skip for a plain session?`,
+    )
+    let answer: string
+    try {
+      answer = (await $.ui.ask(question, { header, options: [retryLabel, skipLabel] })).trim()
+    } catch (error) {
+      const res = await handleFirstTurnAskError($, rt, error, true)
+      return { action: res.action === 'fallback-confirm' ? 'continue-auto' : res.action }
+    }
+    if (answer === retryLabel || /^retry|重试/i.test(answer)) {
+      await syncCatalog($, rt, true).catch(() => {})
+      continue
+    }
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  if (rt.teams.length === 0 && !rt.selection) {
+    await clearSelectionAction($, rt)
+    return { action: 'continue' }
+  }
+
+  let recommended = rt.selection
+  let currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+  if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
+    await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+  }
+
+  let alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
+  const computeHasMoreExperts = () => {
+    const knownOwnedIds = new Set<string>()
+    for (const list of Object.values(rt.agentsByTeam)) {
+      for (const agent of list) {
+        if (isUsableExpert(agent, rt.config.loadTeamSharedExperts)) knownOwnedIds.add(agent.agentId)
+      }
+    }
+    return knownOwnedIds.size > (recommended && alternate ? 2 : recommended ? 1 : 0) || rt.teams.length > 1
+  }
+  let hasMoreExperts = computeHasMoreExperts()
+
+  let mode: 'list' | 'teams' = 'list'
+  let searchQuery = ''
+  let notice = ''
+
+  // Step 1: up to 4-option quick confirmation screen when a recommended expert exists.
+  // If catalog sync failed while a cached recommendation exists (`rt.teams.length === 0`),
+  // ALWAYS surface the exact sync error and a "Retry loading experts" option instead of silently hiding switching!
+  for (let step1Attempt = 0; recommended && step1Attempt < 4; step1Attempt++) {
+    const catalogUnavailable = rt.teams.length === 0
+    const recLabel = msg(
+      rt.locale,
+      `关联「${truncate(recommended.agentName, 20)}」（推荐）`,
+      `Use "${truncate(recommended.agentName, 20)}" (Recommended)`,
+    )
+    const altLabel = !catalogUnavailable && alternate
+      ? msg(
+        rt.locale,
+        `关联「${truncate(alternate.agentName, 20)}」（常用）`,
+        `Use "${truncate(alternate.agentName, 20)}" (Recent)`,
+      )
+      : ''
+    const moreLabel = msg(rt.locale, '更多专家（列表 / 切团队 / 搜索）', 'More experts (Browse / Teams / Search)')
+    const retryCatalogLabel = msg(rt.locale, '重试加载更多专家（切换 / 浏览）', 'Retry loading experts (Switch / Browse)')
+    const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+
+    const options: string[] = [recLabel]
+    if (altLabel !== '' && altLabel !== recLabel) options.push(altLabel)
+    if (catalogUnavailable) {
+      options.push(retryCatalogLabel)
+    } else if (hasMoreExperts) {
+      options.push(moreLabel)
+    }
+    options.push(skipLabel)
+
+    const syncWarn = catalogUnavailable
+      ? msg(
+        rt.locale,
+        `；专家目录拉取失败${rt.lastSyncError ? `：${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
+        `; failed to load expert catalog${rt.lastSyncError ? `: ${formatCompactSyncError(rt.lastSyncError, 120)}` : ''}`,
+      )
+      : ''
+    const question = msg(
+      rt.locale,
+      `是否关联 Agent Memory 团队资产？（推荐：${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}；也可直接在下方输入关键词搜索专家）`,
+      `Connect Agent Memory team assets? (Recommended: ${truncate(recommended.teamName, 16)} / ${truncate(recommended.agentName, 22)}${syncWarn}; or type a keyword below to search)`,
+    )
+
+    let answer: string
+    try {
+      answer = (await $.ui.ask(question, { header, options })).trim()
+    } catch (error) {
+      const res = await handleFirstTurnAskError($, rt, error, true)
+      return { action: res.action === 'fallback-confirm' ? 'continue-auto' : res.action }
+    }
+
+    if (answer === recLabel) {
+      await applySelection($, rt, recommended, { persist: true, updateLastLocal: false })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
+    }
+    if (alternate && answer === altLabel) {
+      await applySelection($, rt, alternate, { persist: true, updateLastLocal: true })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
+    }
+    if (answer === skipLabel || isAskSkipKeyword(answer)) {
+      await clearSelectionAction($, rt)
+      return { action: 'continue' }
+    }
+    if (answer === retryCatalogLabel || /^retry|重试/i.test(answer)) {
+      await syncCatalog($, rt, true).catch(() => {})
+      recommended = rt.selection ?? recommended
+      currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+      if (currentTeamId !== '' && !(rt.agentsByTeam[currentTeamId]?.length)) {
+        await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
+      }
+      alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
+      hasMoreExperts = computeHasMoreExperts()
+      continue
+    }
+    if (answer === moreLabel) {
+      mode = 'list'
+      searchQuery = ''
+      break
+    }
+    if (isAskTeamKeyword(answer) && rt.teams.length > 1) {
+      mode = 'teams'
+      break
+    }
+    if (rt.teams.length === 0) {
+      await syncCatalog($, rt, true).catch(() => {})
+    }
+    await ensureAllTeamsLoaded($, rt)
+    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
+    const first = hits[0]
+    if (first && (hits.length === 1 || first.score === 0)) {
+      await applySelection($, rt, {
+        teamId: first.teamId,
+        teamName: first.teamName,
+        agentId: first.agent.agentId,
+        agentName: first.agent.name,
+      }, { persist: true, updateLastLocal: true })
+      safeInvalidatePromptContext($)
+      return { action: 'continue' }
+    }
+    if (hits.length > 1) {
+      mode = 'list'
+      searchQuery = answer
+      break
+    }
+    mode = 'list'
+    searchQuery = ''
+    notice = msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的专家。`, `No expert matched "${truncate(answer, 20)}".`)
+    break
+  }
+
+  if (!recommended && activeOwnedCount === 0 && rt.teams.length > 1) {
+    await ensureAllTeamsLoaded($, rt)
+  }
+
+  const res = await runAskExpertBrowser($, rt, {
+    header,
+    recommended,
+    alternate,
+    initialTeamId: currentTeamId,
+    initialMode: mode,
+    initialSearch: searchQuery,
+    initialNotice: notice,
+    isAskOnly: true,
+  })
+  return { action: res.action === 'fallback-confirm' ? 'continue-auto' : res.action }
+}
+
 async function askFirstTurnAssociation(
   $: EngineInterface,
   rt: Runtime,
-): Promise<{ action: 'continue' | 'continue-auto' | 'fallback-confirm' } | { action: 'open-picker'; search?: string }> {
+  opts?: { allowInPlaceSwitch?: boolean },
+): Promise<{ action: 'continue' | 'continue-auto' | 'aborted' | 'fallback-confirm' }> {
+  const allowInPlaceSwitch = Boolean(opts?.allowInPlaceSwitch)
+  const teamsBeforeWait = rt.teams.length
+  if (!rt.askOnlyHost && rt.teams.length === 0 && rt.syncInFlight) {
+    await Promise.race([
+      rt.syncInFlight.catch(() => {}),
+      new Promise<void>(resolve => setTimeout(resolve, 1500)),
+    ])
+  }
   await amDebugLog($, 'ask:enter', {
     askOnlyHost: rt.askOnlyHost,
     recommended: rt.selection?.agentName ?? null,
     teams: rt.teams.length,
+    teamsBeforeWait,
+    allowInPlaceSwitch,
     workspaceKey: rt.workspaceKey,
   })
   if (rt.askOnlyHost) {
     return askFirstTurnInAskOnlyHost($, rt)
   }
+  const header = msg(rt.locale, '团队资产', 'Agent Memory')
   const recommended = rt.selection
   const activeTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
 
   // Expand the full searchable AbovePrompt expert picker right away so the user can either
   // 1) click Submit immediately to use the recommended expert, or
-  // 2) search/pick another expert in the already-open bar below and click Submit — all in ONE step,
+  // 2) search/filter/pick another expert in the already-open bar below and click Submit — all in ONE step,
   //    with ZERO { drop }, ZERO "Prompt blocked by a hook", and ZERO duplicate first message.
   if (activeTeamId !== '' && !(rt.agentsByTeam[activeTeamId]?.length)) {
     await loadAgentsForTeam($, rt, activeTeamId, false).catch(() => {})
   }
+  rt.firstTurnAsking = true
+  rt.firstTurnAborted = false
   rt.barPicker = 'agent'
   rt.barSearch = ''
   rt.barScrollOffset = 0
@@ -1824,55 +1943,53 @@ async function askFirstTurnAssociation(
     barScrollOffset: 0,
     sessionSkipped: false,
     firstTurnAsking: true,
+    firstTurnAborted: false,
   }))
   safeInvalidateUi($)
 
   const connectLabel = msg(rt.locale, '关联已选资产并继续', 'Connect selected assets & Continue')
+  const switchLabel = msg(rt.locale, '切换团队 / 专家', 'Switch Team / Expert')
   const skipLabel = msg(rt.locale, '不关联（普通会话）', 'Skip (Plain Session)')
+  const options = allowInPlaceSwitch ? [connectLabel, switchLabel, skipLabel] : [connectLabel, skipLabel]
   const question = recommended
-    ? msg(
-      rt.locale,
-      `是否关联 Agent Memory 团队资产？（当前默认「${truncate(recommended.agentName, 26)}」，可直接在下方搜索切换专家后再点提交）`,
-      `Connect Agent Memory team assets? (Default: "${truncate(recommended.agentName, 26)}" — search/switch below if needed, then Submit)`,
-    )
-    : msg(
-      rt.locale,
-      '已在下方展开专家搜索列表：请先选择目标专家后再点提交，或选择不关联（普通会话）？',
-      'Searchable expert list opened below: pick your expert then Submit, or skip for a plain session?',
-    )
+    ? allowInPlaceSwitch
+      ? msg(
+        rt.locale,
+        `是否关联 Agent Memory 团队资产？（当前默认「${truncate(recommended.agentName, 26)}」，可点「切换团队 / 专家」或在下方搜索切换后再提交）`,
+        `Connect Agent Memory team assets? (Default: "${truncate(recommended.agentName, 26)}" — choose "Switch Team / Expert" or search below, then Submit)`,
+      )
+      : msg(
+        rt.locale,
+        `是否关联 Agent Memory 团队资产？（当前默认「${truncate(recommended.agentName, 26)}」，可直接在下方搜索切换专家后再点提交）`,
+        `Connect Agent Memory team assets? (Default: "${truncate(recommended.agentName, 26)}" — search/switch below if needed, then Submit)`,
+      )
+    : allowInPlaceSwitch
+      ? msg(
+        rt.locale,
+        '是否关联 Agent Memory 团队资产？（可点「切换团队 / 专家」选择目标专家，或不关联）',
+        'Connect Agent Memory team assets? (Choose "Switch Team / Expert" to pick an expert, or skip for a plain session)',
+      )
+      : msg(
+        rt.locale,
+        '已在下方展开专家搜索列表：请先选择目标专家后再点提交，或选择不关联（普通会话）？',
+        'Searchable expert list opened below: pick your expert then Submit, or skip for a plain session?',
+      )
 
   let answer: string
   try {
     answer = (await $.ui.ask(question, {
-      header: msg(rt.locale, '团队资产', 'Agent Memory'),
-      options: [connectLabel, skipLabel],
+      header,
+      options,
     })).trim()
   } catch (error) {
-    const errText = errorMessage(error)
-    await amDebugLog($, 'ask:error', { err: errText, headlessHost: rt.headlessHost })
-    try {
-      $.ui.log(`agent-memory first-turn ui.ask rejected: ${errText}`, { to: 'debug' })
-    } catch {
-      // ignore if debug logging unavailable
-    }
-    // User explicitly dismissed / cancelled the native dialog (Skip / Esc): proceed as plain chat without dropping.
-    if (/dismiss|cancel|declin|user.*abort|escap/i.test(errText)) {
-      await clearSelectionAction($, rt)
-      return { action: 'continue' }
-    }
-    // In headless / third-party chat hosts (e.g. Orca Bot Chat, T3 Code) where AbovePrompt cannot render,
-    // NEVER drop the user prompt — fail open with the auto-matched / default expert.
-    if (rt.headlessHost) {
-      return { action: 'continue-auto' }
-    }
-    // Surface/host does not support $.ui.ask in this state: gracefully fall back to AbovePrompt confirm card.
-    return { action: 'fallback-confirm' }
+    return handleFirstTurnAskError($, rt, error, false)
   } finally {
+    rt.firstTurnAsking = false
     await update($, uiAtom, prev => (prev.firstTurnAsking ? { ...prev, firstTurnAsking: false } : prev)).catch(() => {})
     safeInvalidateUi($)
   }
 
-  if (answer === '' || answer === skipLabel) {
+  if (answer === '' || answer === skipLabel || isAskSkipKeyword(answer)) {
     await clearSelectionAction($, rt)
     return { action: 'continue' }
   }
@@ -1881,7 +1998,14 @@ async function askFirstTurnAssociation(
     rt.barPicker = 'none'
     rt.barSearch = ''
     rt.barScrollOffset = 0
-    await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0 }))
+    await update($, uiAtom, prev => ({
+      ...prev,
+      barPicker: 'none' as const,
+      barSearch: '',
+      barScrollOffset: 0,
+      firstTurnAsking: false,
+      firstTurnAborted: false,
+    }))
     safeInvalidateUi($)
     // Respect if the user clicked "Don't use" in the bar before submitting.
     if (rt.sessionSkipped) {
@@ -1890,6 +2014,7 @@ async function askFirstTurnAssociation(
     }
     const chosen = rt.selection ?? recommended
     rt.firstTurnConfirmed = true
+    rt.firstTurnAborted = false
     rt.sessionSkipped = false
     if (chosen) {
       rt.selection = chosen
@@ -1901,19 +2026,51 @@ async function askFirstTurnAssociation(
     return { action: 'continue' }
   }
 
-  // Free text typed under "Other": try matching an owned expert directly.
-  const matched = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, answer)[0]
-  if (matched) {
-    await applySelection($, rt, {
-      teamId: matched.teamId,
-      teamName: matched.teamName,
-      agentId: matched.agent.agentId,
-      agentName: matched.agent.name,
+  // Post-Stop fallback switch option or free text typed under "Other":
+  // stay in-place inside $.ui.ask without `{ drop }` (never triggers "A hook blocked your prompt").
+  if (rt.teams.length === 0) {
+    await syncCatalog($, rt, true).catch(() => {})
+  }
+  const currentTeamId = rt.activeTeamId || recommended?.teamId || rt.teams[0]?.teamId || ''
+  if (allowInPlaceSwitch && answer === switchLabel) {
+    const alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+    return runAskExpertBrowser($, rt, {
+      header,
+      recommended,
+      alternate,
+      initialTeamId: currentTeamId,
+      initialMode: 'list',
+      initialSearch: '',
+      initialNotice: '',
+      isAskOnly: false,
     })
+  }
+  await ensureAllTeamsLoaded($, rt)
+  const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
+  const first = hits[0]
+  if (first && (hits.length === 1 || first.score === 0)) {
+    await applySelection($, rt, {
+      teamId: first.teamId,
+      teamName: first.teamName,
+      agentId: first.agent.agentId,
+      agentName: first.agent.name,
+    }, { persist: true, updateLastLocal: true })
     safeInvalidatePromptContext($)
     return { action: 'continue' }
   }
-  return { action: 'open-picker', search: answer }
+  const alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
+  return runAskExpertBrowser($, rt, {
+    header,
+    recommended,
+    alternate,
+    initialTeamId: currentTeamId,
+    initialMode: isAskTeamKeyword(answer) && rt.teams.length > 1 ? 'teams' : 'list',
+    initialSearch: hits.length > 1 ? answer : '',
+    initialNotice: hits.length === 0 && !isAskTeamKeyword(answer)
+      ? msg(rt.locale, `未找到匹配「${truncate(answer, 20)}」的专家。`, `No expert matched "${truncate(answer, 20)}".`)
+      : '',
+    isAskOnly: false,
+  })
 }
 
 async function consumeAndMaybeAutoSend($: EngineInterface, rt: Runtime) {
@@ -1981,11 +2138,19 @@ async function closeBarPickerAction($: EngineInterface, rt: Runtime) {
 
 async function confirmAttachAction($: EngineInterface, rt: Runtime) {
   rt.firstTurnConfirmed = true
+  rt.firstTurnAborted = false
   rt.sessionSkipped = false
   rt.barPicker = 'none'
   rt.barSearch = ''
   rt.barScrollOffset = 0
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, sessionSkipped: false }))
+  await update($, uiAtom, prev => ({
+    ...prev,
+    barPicker: 'none' as const,
+    barSearch: '',
+    barScrollOffset: 0,
+    firstTurnAborted: false,
+    sessionSkipped: false,
+  }))
   if (rt.selection) {
     const sessionId = await getSessionId($, rt)
     const now = await $.clock.now()
@@ -2081,6 +2246,8 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.bindings = null
   rt.borrowedMemories = []
   rt.firstTurnConfirmed = true
+  rt.firstTurnAsking = false
+  rt.firstTurnAborted = false
   rt.sessionSkipped = true
   rt.barPicker = 'none'
   rt.barSearch = ''
@@ -2089,7 +2256,7 @@ async function clearSelectionAction($: EngineInterface, rt: Runtime) {
   rt.lastProfileActivityKey = ''
   rt.lastContextProfileKey = ''
   await update($, catalogAtom, prev => ({ ...prev, selection: null, activeTask: null, bindings: null, borrowedMemories: [] }))
-  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, editingPrompt: false, sessionSkipped: true }))
+  await update($, uiAtom, prev => ({ ...prev, barPicker: 'none' as const, barSearch: '', barScrollOffset: 0, editingPrompt: false, firstTurnAsking: false, firstTurnAborted: false, sessionSkipped: true }))
   await update($, memoryAtom, () => initialMemoryState)
   safeInvalidateUi($)
   safeInvalidatePromptContext($)
@@ -2811,6 +2978,8 @@ export const register: Register = (on, options) => {
     ignoredWorkspaces: [],
     knownWorkspaces: [],
     firstTurnConfirmed: false,
+    firstTurnAsking: false,
+    firstTurnAborted: false,
     sessionSkipped: false,
     pendingPrompt: '',
     pendingPromptAutoSend: false,
@@ -2846,6 +3015,7 @@ export const register: Register = (on, options) => {
     syncInFlight: null,
     initReady: null,
     workspaceKeyStale: false,
+    workspaceRecoverInFlight: null,
   }
 
   // ── Session lifecycle ────────────────────────────────────────────────────
@@ -2862,6 +3032,7 @@ export const register: Register = (on, options) => {
     rt.workspaceKey = wsInfo.key
     rt.projectName = wsInfo.name
     rt.workspaceKeyStale = wsInfo.key !== '' && isSpareWorkspace(wsInfo.key)
+    rt.workspaceRecoverInFlight = null
     rt.mainWorkspaceKey = ''
     rt.mainProjectName = ''
     rt.localConfig = null
@@ -2872,6 +3043,8 @@ export const register: Register = (on, options) => {
     rt.announcedSelectionKey = ''
     rt.lastSyncError = ''
     rt.firstTurnConfirmed = false
+    rt.firstTurnAsking = false
+    rt.firstTurnAborted = false
     rt.sessionSkipped = false
     rt.pendingPrompt = ''
     rt.pendingPromptAutoSend = false
@@ -3074,10 +3247,7 @@ export const register: Register = (on, options) => {
           await new Promise<void>(resolve => setTimeout(resolve, delayMs))
           if (rt.ended || gen !== rt.generation) return
           await amDebugLog($, 'recover-attempt', { delayMs, stillStale: rt.workspaceKeyStale })
-          if (await refreshWorkspaceIfStale($, rt)) {
-            await refreshEndpointContext($, rt, { syncIfActivated: true })
-            safeInvalidateUi($)
-          }
+          await recoverStaleWorkspace($, rt)
         } catch (error) {
           try { await amDebugLog($, 'recover-attempt-error', { delayMs, err: errorMessage(error) }) } catch { /* ignore */ }
           // ignore recovery failure; prompt/render paths retry
@@ -3192,6 +3362,8 @@ export const register: Register = (on, options) => {
       rt.agentsByTeam = {}
     }
     rt.firstTurnConfirmed = false
+    rt.firstTurnAsking = false
+    rt.firstTurnAborted = false
     rt.sessionSkipped = false
     rt.pendingPrompt = ''
     rt.pendingPromptAutoSend = false
@@ -3229,11 +3401,13 @@ export const register: Register = (on, options) => {
       rt.ended = false
       rt.currentSessionId = nextSessionId
       rt.firstTurnConfirmed = await safeHasSessionHistory($)
+      rt.firstTurnAsking = false
+      rt.firstTurnAborted = false
       rt.sessionSkipped = false
       rt.announcedSelectionKey = ''
       rt.pendingPrompt = ''
       rt.pendingPromptAutoSend = false
-      await update($, uiAtom, prev => ({ ...prev, sessionSkipped: false, firstTurnAsking: false, barPicker: 'none' as const, pendingPrompt: '', pendingPromptAutoSend: false }))
+      await update($, uiAtom, prev => ({ ...prev, sessionSkipped: false, firstTurnAsking: false, firstTurnAborted: false, barPicker: 'none' as const, pendingPrompt: '', pendingPromptAutoSend: false }))
       rt.selection = null
       rt.bindings = null
       rt.lastUserText = ''
@@ -3304,9 +3478,7 @@ export const register: Register = (on, options) => {
 
   on('prompt.compose', async ($, e, next) => {
     await waitForInitReady(rt)
-    if (await refreshWorkspaceIfStale($, rt)) {
-      await refreshEndpointContext($, rt, { syncIfActivated: true })
-    }
+    await recoverStaleWorkspace($, rt)
     const base = await next(e)
     if (!rt.configured || e.traits.includes('bare') || rt.sessionSkipped) return base
     const liveModel = e.model?.trim() || (await safeGetSessionModel($))
@@ -3368,10 +3540,8 @@ export const register: Register = (on, options) => {
     // 冷启动竞态保护：消息可能先于 session.start 初始化到达，等待基础状态就绪再判定，
     // 避免首条消息被静默跳过首轮确认与注入。
     await waitForInitReady(rt)
-    // Desktop 备用工作区纠正：relocate 完成后把 workspaceKey 换回真实项目目录并重判定
-    if (await refreshWorkspaceIfStale($, rt)) {
-      await refreshEndpointContext($, rt, { syncIfActivated: true })
-    }
+    // Desktop 备用工作区纠正：等待单飞恢复（含 refreshEndpointContext）完成再判定激活状态
+    await recoverStaleWorkspace($, rt)
     const originKind = e.origin?.kind ?? ''
     if (!rt.configured || e.isMeta || e.command || IGNORED_ORIGINS.has(originKind)) {
       return next(e)
@@ -3403,14 +3573,32 @@ export const register: Register = (on, options) => {
       const hasHistory = await safeHasSessionHistory($)
       if (hasHistory) {
         rt.firstTurnConfirmed = true
+        rt.firstTurnAsking = false
+        rt.firstTurnAborted = false
+        await update($, uiAtom, prev => (
+          prev.firstTurnAborted || prev.firstTurnAsking
+            ? { ...prev, firstTurnAborted: false, firstTurnAsking: false }
+            : prev
+        )).catch(() => {})
         if (rt.selection) {
           const sid = await getSessionId($, rt)
           const now = await $.clock.now()
           await saveSessionSelection($, sid, rt.selection, now, { updateLastLocal: false })
         }
       } else {
+        const retryAfterAbort = rt.firstTurnAborted
+        if (rt.firstTurnAborted) {
+          rt.firstTurnAborted = false
+          await update($, uiAtom, prev => (prev.firstTurnAborted ? { ...prev, firstTurnAborted: false } : prev)).catch(() => {})
+        }
         await ensureSelection($, rt)
-        const outcome = await askFirstTurnAssociation($, rt)
+        // On Claude Desktop 2.1.358, after Stop aborts a 0-message AskUserQuestion (discardPendingTurn),
+        // the host stops painting AbovePrompt on retry; offer an in-place "Switch Team / Expert" option
+        // ONLY on post-Stop retry so normal first turns keep the clean 2-option + searchable-card flow.
+        const outcome = await askFirstTurnAssociation($, rt, { allowInPlaceSwitch: retryAfterAbort })
+        if (outcome.action === 'aborted') {
+          return { drop: msg(rt.locale, '已停止', 'Stopped') }
+        }
         if (outcome.action === 'continue-auto') {
           rt.firstTurnConfirmed = true
           rt.barPicker = 'none'
@@ -3423,20 +3611,18 @@ export const register: Register = (on, options) => {
             await saveSessionSelection($, sid, rt.selection, now, { updateLastLocal: false })
           }
           safeInvalidatePromptContext($)
-        } else if (outcome.action === 'fallback-confirm' || outcome.action === 'open-picker') {
+        } else if (outcome.action === 'fallback-confirm') {
           const autoSend = canAutoResendPrompt(e.text, Boolean(e.attachments && e.attachments.length > 0))
-          const nextPicker: AgentMemoryBarPicker = outcome.action === 'open-picker' ? 'agent' : 'confirm'
-          const nextSearch = outcome.action === 'open-picker' ? (outcome.search ?? '') : ''
           rt.firstTurnConfirmed = true
           rt.pendingPrompt = e.text
           rt.pendingPromptAutoSend = autoSend
-          rt.barPicker = nextPicker
-          rt.barSearch = nextSearch
+          rt.barPicker = 'confirm'
+          rt.barSearch = ''
           rt.barScrollOffset = 0
           await update($, uiAtom, prev => ({
             ...prev,
-            barPicker: nextPicker,
-            barSearch: nextSearch,
+            barPicker: 'confirm' as const,
+            barSearch: '',
             barScrollOffset: 0,
             pendingPrompt: e.text,
             pendingPromptAutoSend: autoSend,
@@ -3446,12 +3632,8 @@ export const register: Register = (on, options) => {
           return {
             drop: msg(
               rt.locale,
-              outcome.action === 'open-picker'
-                ? '请在输入框上方搜索并选择目标专家（未消耗模型调用）。'
-                : '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
-              outcome.action === 'open-picker'
-                ? 'Search and pick your target expert above (no model tokens spent).'
-                : 'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
+              '请在输入框上方选择是否关联 Agent Memory 团队资产（未消耗模型调用）。',
+              'Choose above whether to connect Agent Memory team assets (no model tokens spent).',
             ),
           }
         }
@@ -4330,9 +4512,20 @@ export const register: Register = (on, options) => {
 
   // ── UI rendering hooks: AbovePrompt, SessionMode, Pane ───────────────────
 
-  on('session.attach', async ($, _e, next) => {
+  on('session.attach', async ($, e, next) => {
+    await amDebugLog($, 'session.attach', {
+      surface: String((e as { surface?: unknown }).surface ?? ''),
+      firstTurnAsking: rt.firstTurnAsking,
+      firstTurnAborted: rt.firstTurnAborted,
+      firstTurnConfirmed: rt.firstTurnConfirmed,
+      barPicker: rt.barPicker,
+      stale: rt.workspaceKeyStale,
+    })
     await recoverStaleWorkspace($, rt)
-    return next(_e)
+    if (rt.firstTurnConfirmed && !rt.sessionSkipped && !rt.firstTurnAborted && !rt.firstTurnAsking && isEndpointActive(rt)) {
+      safeInvalidateUi($)
+    }
+    return next(e)
   }).catch((_err, e, next) => next(e))
 
   on('prompt.change', async ($, _e, next) => {
@@ -4370,11 +4563,12 @@ export const register: Register = (on, options) => {
       read($, togglesAtom),
     ])
     const flags = effectiveFlags(rt.config, toggles, rt.localConfig)
-    if (!flags.showSelectorBar || ui.sessionSkipped) {
+    if (!flags.showSelectorBar || ui.sessionSkipped || ui.firstTurnAborted) {
       await amDebugLog($, 'render:AbovePrompt', {
         stage: 'skipped',
         showSelectorBar: flags.showSelectorBar,
         sessionSkipped: ui.sessionSkipped,
+        firstTurnAborted: Boolean(ui.firstTurnAborted),
         configured: rt.configured,
         barPicker: ui.barPicker,
       })
@@ -4383,10 +4577,9 @@ export const register: Register = (on, options) => {
 
     const liveModel = await safeGetSessionModel($)
     const effectiveModel = liveModel || ui.currentModel
-    // Desktop 备用工作区纠正：渲染前先恢复真实项目目录，保证判定与展示一致
-    if (await refreshWorkspaceIfStale($, rt)) {
-      await refreshEndpointContext($, rt, { syncIfActivated: true })
-    }
+    // ui.render 钩子内禁止调用 $.state.set（引擎会拒绝写入），spare 恢复由 session.attach /
+    // prompt.submit / prompt.compose / 定时器负责；渲染层只做纯只读判定，避免污染恢复状态。
+    const effectiveWorkspace = rt.workspaceKey || ui.currentWorkspace
     const verdict = evaluateActivation(
       rt.config,
       toggles,
@@ -4395,7 +4588,7 @@ export const register: Register = (on, options) => {
       lookupModelLabel(rt.modelLabels, effectiveModel),
       ui.ignoredModels,
       {
-        workspacePath: ui.currentWorkspace || rt.workspaceKey,
+        workspacePath: effectiveWorkspace,
         fallbackWorkspacePath: rt.mainWorkspaceKey,
         homeDir: rt.homeDir,
         allowedWorkspaces: ui.allowedWorkspaces,
@@ -4412,7 +4605,7 @@ export const register: Register = (on, options) => {
       reason: verdict.reason,
       configured: rt.configured,
       barPicker: ui.barPicker,
-      workspace: ui.currentWorkspace,
+      workspace: effectiveWorkspace,
       selection: catalog.selection?.agentName ?? null,
     })
     if (rt.configured && !verdict.active) {

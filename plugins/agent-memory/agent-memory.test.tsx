@@ -2710,6 +2710,57 @@ test('Desktop spare workspace self-recovers via session.cwd after relocate even 
   expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
 })
 
+test('Desktop spare workspace recovery serializes concurrent render and prompt.submit so Turn 1 is never silently skipped', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const seenOptions: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '关联已选资产并继续' } },
+      text: `User has answered your questions: "${q}"="关联已选资产并继续"`,
+    } as any
+  })
+  let relocated = false
+  on('session.cwd', async () => {
+    if (relocated) await new Promise<void>(resolve => setTimeout(resolve, 25))
+    return { value: relocated ? '/Users/example/Code/work/proj-a' : '/Users/example/.claude/spares/spare-race' }
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-spare-concurrent-1',
+    root: () => '/Users/example/.claude/spares/spare-race',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p',
+      HOME: '/Users/example',
+    },
+    localFiles: {
+      '/Users/example/.claude/settings.json': spareWorkspaceSettings,
+    },
+  })
+
+  await $.session.start({ cwd: '/Users/example/.claude/spares/spare-race', surface: null, isInteractive: false })
+  await h.flush()
+  relocated = true
+
+  // Mount AbovePrompt first (simulating Desktop render arriving right after spare relocation; ui.render must NOT call $.state.set or poison workspaceKey),
+  // then run prompt.submit: prompt.submit recovers workspace, activates endpoint, syncs catalog, prompts $.ui.ask, and populates Team/Expert in AbovePrompt.
+  const barBefore = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await barBefore.unmount()
+
+  const res = await $.prompt.submit(userPrompt('hi concurrent spare'))
+  expect(seenOptions.length).toBe(1)
+  expect(seenOptions[0]).toEqual(['关联已选资产并继续', '不关联（普通会话）'])
+  expect((res.context ?? []).join('\n')).toContain('name: MySQL专家')
+
+  const barAfter = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect((await barAfter.find({ key: 'am:team' }))?.text).toContain('数据库团队')
+  expect((await barAfter.find({ key: 'am:agent' }))?.text).toContain('MySQL专家')
+  await barAfter.unmount()
+})
+
 // ── CJK display-width truncation (long Team/Expert names must not push buttons out) ──
 
 test('truncateVisual measures CJK display width so long Chinese names fit the selector bar', {
@@ -2862,4 +2913,169 @@ test('loadTeamSharedExperts defaults off: team-shared experts stay hidden and un
   expect(String(listAll.result ?? listAll.text ?? '')).not.toContain('他人共享专家')
   const switchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: '他人共享专家' } as any)
   expect(String(switchRes.result ?? '')).toContain('未找到匹配')
+})
+
+test('Stop button aborting $.ui.ask hides AbovePrompt card until next send, and retry offers in-place switch fallback', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const sid = 'desktop-stop-abort-1'
+  let askCount = 0
+  const seenOptions: string[][] = []
+  const retryAnswers = ['切换团队 / 专家', 'PG专家']
+
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    askCount++
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenOptions.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    if (askCount === 1) {
+      // Normal first-turn $.ui.ask: searchable AbovePrompt picker is open + clean 2-option dialog.
+      const barDuringAsk = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+      expect(await barDuringAsk.find({ key: 'am:bar-search' })).toBeDefined()
+      await barDuringAsk.unmount()
+      return {
+        isError: true,
+        result: '',
+        text: 'Tool permission request aborted',
+      } as any
+    }
+    const ans = retryAnswers.shift() ?? '关联已选资产并继续'
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: ans } },
+      text: `User has answered your questions: "${q}"="${ans}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => sid,
+    env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p' },
+  })
+
+  // Claude Desktop: Stop aborts AskUserQuestion -> hides AbovePrompt card completely (NO bar, NO confirm card, NO prompt.fill, NO context injected).
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const abortedRes = await $.prompt.submit(userPrompt('hi'))
+  expect('drop' in abortedRes && Boolean(abortedRes.drop)).toBe(true)
+  expect(askCount).toBe(1)
+  expect(seenOptions[0]).toEqual(['关联已选资产并继续', '不关联（普通会话）'])
+  expect(h.filledPrompts).toEqual([])
+  expect(h.submittedPrompts).toEqual([])
+
+  const barAfterAbort = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  // Card is completely hidden while unassociated after Stop.
+  expect(await barAfterAbort.find({ key: 'am:team' })).toBeUndefined()
+  expect(await barAfterAbort.find({ key: 'am:bar-search' })).toBeUndefined()
+  expect(await barAfterAbort.find({ key: 'am:confirm-attach' })).toBeUndefined()
+  await barAfterAbort.unmount()
+
+  // Sending again after Stop offers in-place "切换团队 / 专家" fallback (0 drop) and binds Turn-1 context cleanly.
+  const retryRes = await $.prompt.submit(userPrompt('hi'))
+  expect('drop' in retryRes && retryRes.drop).toBeFalsy()
+  expect(askCount).toBe(3)
+  expect(seenOptions[1]).toEqual(['关联已选资产并继续', '切换团队 / 专家', '不关联（普通会话）'])
+  expect(h.submittedPrompts).toEqual(['hi'])
+  expect((retryRes.context ?? []).join('\n')).toContain('name: PG专家')
+
+  const barAfterRetry = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect(await barAfterRetry.find({ key: 'am:team' })).toBeDefined()
+  expect((await barAfterRetry.find({ key: 'am:agent' }))?.text).toContain('PG专家')
+  await barAfterRetry.unmount()
+})
+
+test('Ask-Only host: Stop button aborting $.ui.ask drops cleanly instead of continue-auto', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async () => ({
+    isError: true,
+    result: '',
+    text: 'Tool permission request aborted',
+  } as any))
+
+  const h = setupHarness(on, {
+    sessionId: () => 'orca-stop-abort-1',
+    env: {
+      CLAUDE_CODE_ENTRYPOINT: 'orca',
+      ORCA_APP_VERSION: '1.4.310',
+      ORCA_STRUCTURED_SESSION: '1',
+    },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+  const orcaAborted = await $.prompt.submit(userPrompt('hi'))
+  expect('drop' in orcaAborted && Boolean(orcaAborted.drop)).toBe(true)
+  expect(h.submittedPrompts).toEqual([])
+})
+
+test('Desktop $.ui.ask "Other" unmatched keyword stays in-place without prompt drop (never triggers "A hook blocked your prompt")', {
+  options: DEFAULT_CONFIRM_OPTIONS,
+}, async ($, on) => {
+  const answers = ['team', '前端团队', 'React专家']
+  const seenSteps: string[][] = []
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const first = (e as { questions?: Array<{ question: string; options?: Array<string | { label: string }> }> }).questions?.[0]
+    const q = first?.question ?? ''
+    seenSteps.push((first?.options ?? []).map(item => (typeof item === 'string' ? item : item.label)))
+    const ans = answers.shift() ?? ''
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: ans } },
+      text: `User has answered your questions: "${q}"="${ans}"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'desktop-other-inplace-1',
+    env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p' },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+
+  const firstRes = await $.prompt.submit(userPrompt('帮我优化页面渲染'))
+  expect('drop' in firstRes && firstRes.drop).toBeFalsy()
+  expect(h.filledPrompts).toEqual([])
+  expect(h.submittedPrompts).toEqual(['帮我优化页面渲染'])
+  expect(seenSteps.length).toBe(3)
+  expect((firstRes.context ?? []).join('\n')).toContain('name: React专家')
+
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  expect((await bar.find({ key: 'am:agent' }))?.text).toContain('React专家')
+  await bar.unmount()
+})
+
+test('loadTeamSharedExperts=true matches shared experts in bar search submit and $.ui.ask Other free text', {
+  options: {
+    ...DEFAULT_CONFIRM_OPTIONS,
+    loadTeamSharedExperts: true,
+  },
+}, async ($, on) => {
+  on('tool.call', { tool: 'AskUserQuestion' }, async (_, e) => {
+    const q = (e as { questions?: Array<{ question: string }> }).questions?.[0]?.question ?? ''
+    return {
+      result: { questions: (e as { questions?: unknown[] }).questions ?? [], answers: { [q]: '他人共享专家' } },
+      text: `User has answered your questions: "${q}"="他人共享专家"`,
+    } as any
+  })
+
+  const h = setupHarness(on, {
+    sessionId: () => 'shared-expert-other-1',
+    env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop-3p' },
+  })
+
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  await h.flush()
+
+  const res = await $.prompt.submit(userPrompt('查一下共享专家'))
+  expect('drop' in res && res.drop).toBeFalsy()
+  expect((res.context ?? []).join('\n')).toContain('name: 他人共享专家')
+
+  // Bar search submit should also resolve shared experts when loadTeamSharedExperts=true.
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar.press({ key: 'am:agent' })
+  await h.flush()
+  await bar.input({ key: 'am:bar-search', text: '他人共享专家', kind: 'submit' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-search' })).toBeUndefined()
+  expect((await bar.find({ key: 'am:agent' }))?.text).toContain('他人共享专家')
+  await bar.unmount()
 })
