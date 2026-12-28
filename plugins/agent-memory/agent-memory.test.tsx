@@ -610,7 +610,7 @@ test('auto-selects first usable expert, shows team-shared experts, hides teammat
   expect(status.text).toContain('前端团队 / React专家')
 })
 
-test('AbovePrompt searchable dropdown supports Enter-to-pick, multi-token match, and cross-team hits', { options: BASE_OPTIONS }, async ($, on) => {
+test('AbovePrompt searchable dropdown supports Enter-to-pick, multi-token match, and cross-team hits', { options: { ...BASE_OPTIONS, loadTeamSharedExperts: true } }, async ($, on) => {
   const h = setupHarness(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await h.flush()
@@ -1470,7 +1470,7 @@ test('writeMinChars=0 disables minimum length filter and custom threshold is res
 })
 
 test('AbovePrompt expert dropdown keeps header & search pinned and scrolls via ui.scroll and page buttons', {
-  options: BASE_OPTIONS,
+  options: { ...BASE_OPTIONS, loadTeamSharedExperts: true },
 }, async ($, on) => {
   const h = setupHarness(on, {
     extraDbAgents: [
@@ -2821,7 +2821,7 @@ test('Desktop entrypoint: bare /expert still opens the Pane (regression)', {
 // ── Team-shared experts: visible, selectable, and auto-matchable ──
 
 test('team-shared experts are listed and switchable; teammates private experts stay hidden', {
-  options: BASE_OPTIONS,
+  options: { ...BASE_OPTIONS, loadTeamSharedExperts: true },
 }, async ($, on) => {
   const h = setupHarness(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -2839,4 +2839,27 @@ test('team-shared experts are listed and switchable; teammates private experts s
 
   const status = await $.command.run(expertCmd('status'))
   expect(status.text).toContain('数据库团队 / 他人共享专家')
+})
+
+// ── loadTeamSharedExperts 默认关闭：共享专家不可见不可选（回到 owned-only）──
+
+test('loadTeamSharedExperts defaults off: team-shared experts stay hidden and unswitchable', {
+  options: BASE_OPTIONS,
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // 下拉不显示队友的共享专家
+  const bar = await $.ui.mount({ ...abovePromptProps(), surface: 'desktop' })
+  await bar.press({ key: 'am:agent' })
+  await h.flush()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-mysql' })).toBeDefined()
+  expect(await bar.find({ key: 'am:bar-agent:t-db:a-other' })).toBeUndefined()
+
+  // 工具列表不含共享专家，切换被拒
+  const listAll = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_list' } as any)
+  expect(String(listAll.result ?? listAll.text ?? '')).not.toContain('他人共享专家')
+  const switchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_expert_switch', expert: '他人共享专家' } as any)
+  expect(String(switchRes.result ?? '')).toContain('未找到匹配')
 })

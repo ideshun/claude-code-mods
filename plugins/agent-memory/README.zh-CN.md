@@ -128,6 +128,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `skillIndex` | Inject bound skill catalogue | boolean | `true` | 随记忆一并注入专家绑定的云端技能目录（`<agent-memory-skills>`）。 |
 | `knowledgeIndex` | Pre-inject Wiki & Code-Graph catalogue | boolean *（支持面板即时切换）* | `true` | 在系统上下文中预注入专家绑定的 Wiki 与 Code-Graph 静态目录摘要（`<knowledge_tools>`）。 |
 | `includeBorrowedMemories` | Include borrowed shared memories | boolean *（支持面板即时切换）* | `true` | 在 `L3/L2/L1` 召回时，合并最多 2 个借用的团队共享记忆（只读，输出于 `<borrowed_memory>`）。 |
+| `loadTeamSharedExperts` | Load team-shared experts | boolean | `false` | 是否在专家列表中包含队友创建的团队共享（visibility=team）专家。默认关闭；注意当前 Hub 记忆数据面仅专家 owner 可读写，共享专家仅提供名称与简介。 |
 
 ### 4. 资产工具与安全写门控
 

@@ -523,7 +523,7 @@ async function resolveLocalPinnedExpert(
   let partialMatch: AgentMemorySelection | null = null
   for (const team of searchTeams) {
     const agents = await listAgents($, rt.api, team.teamId, force)
-    const owned = agents.filter(a => isUsableExpert(a))
+    const owned = agents.filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts))
     if (targetId !== '') {
       const byId = owned.find(a => a.agentId === targetId)
       if (byId) {
@@ -894,7 +894,7 @@ async function resolveLocalCandidate(
   const team = teams.find(item => item.teamId === candidate.teamId)
   if (!team) return null
   const agents = await listAgents($, rt.api, candidate.teamId, force)
-  const match = agents.find(agent => agent.agentId === candidate.agentId && isUsableExpert(agent))
+  const match = agents.find(agent => agent.agentId === candidate.agentId && isUsableExpert(agent, rt.config.loadTeamSharedExperts))
   if (!match) return null
   return {
     teamId: team.teamId,
@@ -1250,7 +1250,7 @@ async function pickAlternateExpert(
     if (!(rt.agentsByTeam[cand.teamId]?.length)) {
       await loadAgentsForTeam($, rt, cand.teamId, false).catch(() => {})
     }
-    const found = (rt.agentsByTeam[cand.teamId] ?? []).find(a => isUsableExpert(a) && a.agentId === cand.agentId)
+    const found = (rt.agentsByTeam[cand.teamId] ?? []).find(a => isUsableExpert(a, rt.config.loadTeamSharedExperts) && a.agentId === cand.agentId)
     if (!found) return null
     return {
       teamId: cand.teamId,
@@ -1273,7 +1273,7 @@ async function pickAlternateExpert(
 
   // 3. Next owned expert in active team.
   if (activeTeamId !== '') {
-    const activeOwned = (rt.agentsByTeam[activeTeamId] ?? []).filter(a => isUsableExpert(a) && a.agentId !== excludeId)
+    const activeOwned = (rt.agentsByTeam[activeTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts) && a.agentId !== excludeId)
     if (activeOwned[0]) {
       return {
         teamId: activeTeamId,
@@ -1288,7 +1288,7 @@ async function pickAlternateExpert(
   if (rt.teams.length > 1) {
     await ensureAllTeamsLoaded($, rt, 6)
     for (const team of rt.teams) {
-      const other = (rt.agentsByTeam[team.teamId] ?? []).find(a => isUsableExpert(a) && a.agentId !== excludeId)
+      const other = (rt.agentsByTeam[team.teamId] ?? []).find(a => isUsableExpert(a, rt.config.loadTeamSharedExperts) && a.agentId !== excludeId)
       if (other) {
         return {
           teamId: team.teamId,
@@ -1386,12 +1386,12 @@ async function askFirstTurnInAskOnlyHost(
   }
 
   let alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a)).length
+  let activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
   const computeHasMoreExperts = () => {
     const knownOwnedIds = new Set<string>()
     for (const list of Object.values(rt.agentsByTeam)) {
       for (const agent of list) {
-        if (isUsableExpert(agent)) knownOwnedIds.add(agent.agentId)
+        if (isUsableExpert(agent, rt.config.loadTeamSharedExperts)) knownOwnedIds.add(agent.agentId)
       }
     }
     return knownOwnedIds.size > (recommended && alternate ? 2 : recommended ? 1 : 0) || rt.teams.length > 1
@@ -1471,7 +1471,7 @@ async function askFirstTurnInAskOnlyHost(
         await loadAgentsForTeam($, rt, currentTeamId, false).catch(() => {})
       }
       alternate = await pickAlternateExpert($, rt, recommended, currentTeamId)
-      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a)).length
+      activeOwnedCount = (rt.agentsByTeam[currentTeamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts)).length
       hasMoreExperts = computeHasMoreExperts()
       continue
     }
@@ -1490,7 +1490,7 @@ async function askFirstTurnInAskOnlyHost(
       await syncCatalog($, rt, true).catch(() => {})
     }
     await ensureAllTeamsLoaded($, rt)
-    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
     const first = hits[0]
     if (first && (hits.length === 1 || first.score === 0)) {
       return bindAndContinue({
@@ -1596,7 +1596,7 @@ async function askFirstTurnInAskOnlyHost(
         continue
       }
       await ensureAllTeamsLoaded($, rt)
-      const expertHits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+      const expertHits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
       if (expertHits[0] && (expertHits.length === 1 || expertHits[0].score === 0)) {
         return bindAndContinue({
           teamId: expertHits[0].teamId,
@@ -1624,9 +1624,9 @@ async function askFirstTurnInAskOnlyHost(
 
     const currentTeamName = rt.teams.find(t => t.teamId === currentTeamId)?.name ?? ''
     const rawItems = searchQuery !== ''
-      ? filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, searchQuery)
+      ? filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, searchQuery, rt.config.loadTeamSharedExperts)
       : [...(rt.agentsByTeam[currentTeamId] ?? [])]
-        .filter(agent => isUsableExpert(agent))
+        .filter(agent => isUsableExpert(agent, rt.config.loadTeamSharedExperts))
         .sort((a, b) => {
           const ra = recentOrder.get(a.agentId) ?? 999
           const rb = recentOrder.get(b.agentId) ?? 999
@@ -1769,7 +1769,7 @@ async function askFirstTurnInAskOnlyHost(
 
     // Free-text keyword search across all teams.
     await ensureAllTeamsLoaded($, rt)
-    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer)
+    const hits = filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, currentTeamId, answer, rt.config.loadTeamSharedExperts)
     const first = hits[0]
     if (first && (hits.length === 1 || first.score === 0)) {
       return bindAndContinue({
@@ -2011,7 +2011,7 @@ function barPickerTotalCount(rt: Runtime): number {
   }
   if (rt.barPicker === 'agent') {
     const activeTeamId = rt.activeTeamId || rt.selection?.teamId || rt.teams[0]?.teamId || ''
-    return filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, rt.barSearch).length
+    return filterAgents({ teams: rt.teams, agentsByTeam: rt.agentsByTeam }, activeTeamId, rt.barSearch, rt.config.loadTeamSharedExperts).length
   }
   return 0
 }
@@ -2046,7 +2046,7 @@ async function selectAgentAction($: EngineInterface, rt: Runtime, teamId: string
     await update($, uiAtom, prev => ({ ...prev, error: 'Selected agent is no longer available.' }))
     return
   }
-  if (!isUsableExpert(agent)) {
+  if (!isUsableExpert(agent, rt.config.loadTeamSharedExperts)) {
     await update($, uiAtom, prev => ({
       ...prev,
       error: msg(prev.locale, '仅可选择本人创建或团队共享的专家', 'Only experts you own or team-shared experts can be selected'),
@@ -3592,7 +3592,7 @@ export const register: Register = (on, options) => {
               : '当前会话未关联专家（普通会话）。',
           ]
           if (query !== '') {
-            const matches = filterAgents({ teams, agentsByTeam }, activeTeamId, query)
+            const matches = filterAgents({ teams, agentsByTeam }, activeTeamId, query, rt.config.loadTeamSharedExperts)
             if (matches.length === 0) {
               lines.push(`未找到匹配「${query}」的可用专家（本人创建或团队共享）。`)
             } else {
@@ -3604,7 +3604,7 @@ export const register: Register = (on, options) => {
             }
           } else {
             for (const team of teams) {
-              const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a))
+              const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts))
               lines.push(`团队：${team.name}（${team.teamId}，可用专家 ${owned.length} 位，含团队共享）`)
               for (const agent of owned.slice(0, 20)) {
                 const currentMark = rt.selection?.agentId === agent.agentId && !rt.sessionSkipped ? ' [当前]' : ''
@@ -3647,7 +3647,7 @@ export const register: Register = (on, options) => {
           const needleLower = rawTarget.toLowerCase()
           let picked: AgentMemorySelection | null = null
           for (const team of targetTeams) {
-            const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a))
+            const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts))
             const exact = owned.find(a => a.agentId === rawTarget || a.name.toLowerCase() === needleLower)
             if (exact) {
               picked = { teamId: team.teamId, teamName: team.name, agentId: exact.agentId, agentName: exact.name }

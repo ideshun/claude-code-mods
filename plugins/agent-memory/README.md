@@ -131,6 +131,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 | `skillIndex` | Inject bound skill catalogue | boolean | `true` | Includes the expert's bound cloud skill catalogue (`<agent-memory-skills>`) alongside recalled memories. |
 | `knowledgeIndex` | Pre-inject Wiki & Code-Graph catalogue | boolean *(Live toggle)* | `true` | Includes a compact summary (`<knowledge_tools>`) of the expert's bound Wiki & Code-Graph resources in system context. |
 | `includeBorrowedMemories` | Include borrowed shared memories | boolean *(Live toggle)* | `true` | Merges up to 2 read-only borrowed team shared `chat_memory` assets (`<borrowed_memory>`) during `L3/L2/L1` recall. |
+| `loadTeamSharedExperts` | Load team-shared experts | boolean | `false` | Include teammates' team-shared (visibility=team) experts in expert lists. Off by default; the Hub memory data plane currently allows only the expert owner to read/write memories, so shared experts carry name and description only. |
 
 ### 4. Asset Tools & Write Gates
 

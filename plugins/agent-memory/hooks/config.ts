@@ -26,6 +26,8 @@ export type AgentMemoryConfig = {
   skillIndex: boolean
   knowledgeIndex: boolean
   includeBorrowedMemories: boolean
+  /** 列表/选用/自动匹配是否包含队友创建的团队共享专家；默认关闭（当前 Hub 记忆数据面仅 owner 可读写）。 */
+  loadTeamSharedExperts: boolean
   enableTools: boolean
   respectBindings: boolean
   writeMemory: boolean
@@ -206,6 +208,7 @@ export const normalizeConfig = (options: PluginOptions): AgentMemoryConfig => {
     skillIndex: options.skillIndex !== false,
     knowledgeIndex: options.knowledgeIndex !== false,
     includeBorrowedMemories: options.includeBorrowedMemories !== false,
+    loadTeamSharedExperts: options.loadTeamSharedExperts === true,
     enableTools: options.enableTools !== false,
     respectBindings: options.respectBindings !== false,
     writeMemory: options.writeMemory !== false,

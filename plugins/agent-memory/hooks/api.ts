@@ -371,8 +371,8 @@ export async function listAgents($: ApiHost, api: AgentMemoryApiContext, teamId:
 }
 
 /** 可供本会话选用/匹配的专家：本人创建，或团队共享（visibility=team）的他人专家。 */
-export const isUsableExpert = (agent: AgentMemoryAgent): boolean =>
-  agent.owned || agent.visibility === 'team'
+export const isUsableExpert = (agent: AgentMemoryAgent, includeShared = false): boolean =>
+  agent.owned || (includeShared && agent.visibility === 'team')
 
 export async function getAgentDetail(
   $: ApiHost,
@@ -626,7 +626,7 @@ export async function getUserSessionDefault(
       return null
     }
     const agents = await listAgents($, api, teamId, force)
-    const agent = agents.find(item => item.agentId === agentId && isUsableExpert(item))
+    const agent = agents.find(item => item.agentId === agentId && isUsableExpert(item, api.config.loadTeamSharedExperts))
     if (!agent) {
       api.serverDefaultCache = { at: now, value: null }
       return null
@@ -652,7 +652,7 @@ export async function findOwnedAgent($: ApiHost, api: AgentMemoryApiContext, age
   const teams = await listTeams($, api)
   for (const team of teams) {
     const agents = await listAgents($, api, team.teamId)
-    const match = agents.find(agent => agent.agentId === agentId && isUsableExpert(agent))
+    const match = agents.find(agent => agent.agentId === agentId && isUsableExpert(agent, api.config.loadTeamSharedExperts))
     if (match) {
       return {
         teamId: team.teamId,
@@ -670,7 +670,7 @@ export async function findFirstOwnedAgent($: ApiHost, api: AgentMemoryApiContext
   for (const team of teams) {
     const agents = await listAgents($, api, team.teamId)
     // 本人创建的优先，其次团队共享（visibility=team）
-    const usable = agents.find(agent => isUsableExpert(agent))
+    const usable = agents.find(agent => isUsableExpert(agent, api.config.loadTeamSharedExperts))
     if (usable) {
       return {
         teamId: team.teamId,
@@ -717,7 +717,7 @@ export async function findOwnedAgentByProject(
   for (const team of teams) {
     const agents = await listAgents($, api, team.teamId, force)
     for (const agent of agents) {
-      if (!isUsableExpert(agent)) continue
+      if (!isUsableExpert(agent, api.config.loadTeamSharedExperts)) continue
       const rank = projectMatchScore(clean, agent)
       if (rank === null) continue
       if (!best || rank < best.rank) {

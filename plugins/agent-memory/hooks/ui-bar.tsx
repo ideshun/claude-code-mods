@@ -85,11 +85,12 @@ export function filterAgents(
   catalog: Pick<AgentMemoryCatalogState, 'teams' | 'agentsByTeam'>,
   activeTeamId: string,
   query: string,
+  includeShared = false,
 ): MatchedAgentItem[] {
   const needle = query.trim()
   const teamNameById = new Map(catalog.teams.map(team => [team.teamId, team.name]))
   const currentTeamName = teamNameById.get(activeTeamId) ?? ''
-  const currentUsable = (activeTeamId ? (catalog.agentsByTeam[activeTeamId] ?? []) : []).filter(agent => isUsableExpert(agent))
+  const currentUsable = (activeTeamId ? (catalog.agentsByTeam[activeTeamId] ?? []) : []).filter(agent => isUsableExpert(agent, includeShared))
 
   const currentMatches: MatchedAgentItem[] = []
   for (const agent of currentUsable) {
@@ -182,7 +183,7 @@ export function renderAbovePromptBar({
   const activeTeamId = ui.activeTeamId || catalog.selection?.teamId || catalog.teams[0]?.teamId || ''
   const activeTeam = catalog.teams.find(team => team.teamId === activeTeamId)
   const rawAgents = activeTeamId ? (catalog.agentsByTeam[activeTeamId] ?? []) : []
-  const ownedAgents = rawAgents.filter(agent => isUsableExpert(agent))
+  const ownedAgents = rawAgents.filter(agent => isUsableExpert(agent, config.loadTeamSharedExperts))
   const serverDefault = catalog.serverDefault
   const compact = e.props.bodyColumns < 72
   // Proportional desktop fonts fit more chars than monospace bodyColumns; let rows use the full width.
@@ -219,7 +220,7 @@ export function renderAbovePromptBar({
   const alertText = ui.error || ui.proxyWarning
 
   const filteredTeams = picker === 'team' ? filterTeams(catalog.teams, barSearch) : []
-  const filteredAgents = picker === 'agent' ? filterAgents(catalog, activeTeamId, barSearch) : []
+  const filteredAgents = picker === 'agent' ? filterAgents(catalog, activeTeamId, barSearch, config.loadTeamSharedExperts) : []
   const rawOffset = Math.max(0, Math.floor(ui.barScrollOffset ?? 0))
   const teamMaxOffset = Math.max(0, filteredTeams.length - BAR_LIST_WINDOW)
   const teamOffset = Math.min(rawOffset, teamMaxOffset)

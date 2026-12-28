@@ -102,6 +102,12 @@
       "description": "Include a compact summary of the expert's bound Wiki & Code-Graph resources in system context so the model knows what to query.",
       "default": true
     },
+    "loadTeamSharedExperts": {
+      "type": "boolean",
+      "title": "Load team-shared experts",
+      "description": "Include teammates' team-shared (visibility=team) experts in expert lists. Off by default. Note: the Hub memory data plane (persona, history memories, L0 write-back) currently allows only the expert owner to read/write, so shared experts carry name and description only.",
+      "default": false
+    },
     "includeBorrowedMemories": {
       "type": "boolean",
       "title": "Include borrowed shared memories",
