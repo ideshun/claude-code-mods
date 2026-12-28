@@ -2,20 +2,15 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
-## [1.0.5-beta.4] - 2026-12-23
-
-### Fixed
-- **Shared tag spacing in the expert dropdown**: the「共享 / shared」tag rendered flush against the expert name (e.g. `default-agent-teammateshared`); it now has a leading space and its width is reserved in the row truncation budget.
-
-## [1.0.5-beta.3] - 2026-12-23
-
-### Fixed
-- **`am_expert_list` output tags shared experts**: rows now mark teammates' team-shared experts with `[共享]` and the per-team header reads「可用专家 N 位，含团队共享」(previously said "本人专家" even after shared experts became listable).
-
-## [1.0.5-beta.2] - 2026-12-23
+## [1.0.6] - 2026-12-28
 
 ### Added
-- **Team-shared experts are now visible, selectable, and auto-matchable**: the Hub lists team-wide agents by default and agents carry a `visibility` field (`team` = shared, the Hub default), but the plugin used to filter everything down to `owner_user_id === me`. Selection UIs (AbovePrompt dropdown, Ask-Only 4-option picker & browser), `am_expert_list` / `am_expert_switch`, auto-select, workspace recommendation, project-directory auto-match, and `.agent-memory.json` pinning now accept any expert that is either self-created or team-shared, while teammates' private experts stay hidden (kernel-side ACL already excludes them from team lists). Shared experts are tagged「共享」in the dropdown and Ask-Only browser; self-created experts keep priority in auto-select.
+- **Opt-in `loadTeamSharedExperts` setting (default off)**: teammates' team-shared (`visibility=team`) experts are now hidden by default because the Hub memory data plane currently allows only the expert owner to read personas/memories and sink L0 write-back. Enable `Load team-shared experts` in plugin settings to include them across the `AbovePrompt` dropdown (including Enter-to-select & cross-team search), Ask-Only picker, `Other` free-text search, `am_expert_list` / `am_expert_switch`, auto-select, and `.agent-memory.json` pinning.
+
+### Fixed
+- **Clean Stop abort handling on first-turn `$.ui.ask`**: clicking Stop while the first-turn confirmation dialog is open (`Tool permission request aborted`) no longer falls back to the inline `confirm` card or re-fills the draft prompt; it hides the `AbovePrompt` card while unassociated and cleanly re-prompts on the next send. On post-Stop retries, `$.ui.ask` also offers an in-place **Switch Team / Expert** fallback (0 `{ drop }`, never triggering `A hook blocked your prompt`) in case Claude Desktop stops painting `AbovePrompt` after `discardPendingTurn`; unmatched `Other` free-text inputs stay in-place without dropping the prompt as well.
+- **Read-only `ui.render` & serialized spare-workspace recovery**: removed `$.state.set` calls from `ui.render(AbovePrompt)` (refused by the Claude Code engine during render) and serialized `spare-*` workspace recovery across concurrent hooks (`session.attach`, `prompt.submit`, `prompt.compose`, `prompt.change`, and timers) behind a single-flight promise so Turn 1 never skips activation or leaves the bar stuck on `No teams / No expert`.
+- **Cold-start catalog sync race**: `askFirstTurnAssociation` now briefly awaits an in-flight catalog sync (up to 1500 ms) when `teams` is empty, and flight-recorder log writes (`~/.agent-memory-debug.log`) are serialized to avoid concurrent overwrites.
 
 ## [1.0.5] - 2026-12-23
 
