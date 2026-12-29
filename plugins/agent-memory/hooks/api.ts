@@ -1191,8 +1191,9 @@ export async function getSkillIndex(
   api: AgentMemoryApiContext,
   teamId: string,
   agentId: string,
+  options?: { bypassConfig?: boolean },
 ): Promise<string | null> {
-  if (!api.config.skillIndex || agentId === '') return null
+  if ((!options?.bypassConfig && !api.config.skillIndex) || agentId === '') return null
   const key = `${teamId}:${agentId}`
   const now = await $.clock.now()
   const cached = api.skillIndexCache.get(key)

@@ -15,7 +15,7 @@ import type {
   L2SceneEntry,
 } from './api'
 
-const SKILL_INDEX_LIMIT = 1800
+export const SKILL_INDEX_LIMIT = 4000
 const L3_MEMORY_LIMIT = 6000
 const BORROWED_L3_LIMIT = 2400
 const PROMPT_CHAR_LIMIT = 8000
@@ -202,9 +202,11 @@ export function formatMemoryBlock(selection: AgentMemorySelection, hits: readonl
 }
 
 export function trimSkillIndex(listing: string) {
-  const ids = [...listing.matchAll(/id=([A-Za-z0-9-]+)/g)]
-    .map(match => match[1])
-    .filter((id): id is string => typeof id === 'string' && id !== '')
+  const ids = [...new Set(
+    [...listing.matchAll(/id=([A-Za-z0-9._-]+)/g)]
+      .map(match => match[1])
+      .filter((id): id is string => typeof id === 'string' && id !== ''),
+  )]
   const lines = listing
     .split('\n')
     .filter(line => {
@@ -228,7 +230,7 @@ export function formatSkillIndexBlock(
   if (trimmed.text === '') return ''
   const lines = [
     `<agent-memory-skills expert="${escapeAttribute(selection.agentName)}" count="${trimmed.ids.length}">`,
-    '回答前请先扫描下方当前专家绑定的云端技能；只要与当前任务相关，应优先调用 mcp__agent-memory__am_skill_read（传 skill_id 或技能名）读取完整步骤并遵循（附属脚本/模板用 mcp__agent-memory__am_skill_files_read 读取，搜索团队更多技能用 mcp__agent-memory__am_skill_search）：',
+    '回答前请先扫描下方当前专家绑定的云端技能；只要与当前任务相关，应优先调用 mcp__agent-memory__am_skill_read（传 skill_id 或技能名）读取完整步骤并遵循（附属脚本/模板用 mcp__agent-memory__am_skill_files_read 读取，按关键词检索技能用 mcp__agent-memory__am_skill_search）：',
     quarantine(trimmed.text),
     '</agent-memory-skills>',
   ]

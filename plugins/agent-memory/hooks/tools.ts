@@ -5,6 +5,7 @@ import {
   createSkill,
   deleteMemoryItems,
   extractSkill,
+  getAgentBindings,
   getScopedResources,
   getSkill,
   getSkillIndex,
@@ -24,6 +25,7 @@ import type {
   KnowledgeResource,
   KnowledgeToolEntry,
   SkillResourceFile,
+  SkillSummary,
 } from './api'
 import { parseLayers } from './config'
 import { trimSkillIndex } from './prompt'
@@ -199,7 +201,7 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.skillSearch,
     description:
-      '在当前专家所属 Agent Memory 技能库中检索可复用技能，返回 skill_id、名称与描述。命中后用 am_skill_read 读取正文并按步骤执行。',
+      '在 Agent Memory 技能库中检索可复用技能，返回 skill_id、名称与描述。默认（respectBindings=true）仅返回当前专家在 Hub 绑定的技能；关闭 respectBindings 时检索整个团队技能库。命中后用 am_skill_read 读取正文并按步骤执行。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -214,11 +216,11 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.skillRead,
     description:
-      '读取 Agent Memory 技能库中某个 skill 的完整正文（Markdown，含执行步骤与版本号）。参数可传 skill_id（skl-...）或技能名。',
+      '读取 Agent Memory 技能库中某个 skill 的完整正文（Markdown，含执行步骤与版本号）。默认受 respectBindings 约束仅可读取当前专家已绑定的技能；关闭 respectBindings 时可读取团队技能。参数可传 skill_id（如 skl-...）或技能名。',
     inputSchema: {
       type: 'object',
       properties: {
-        skill: { type: 'string', description: 'skill_id（skl-...）或技能名。' },
+        skill: { type: 'string', description: 'skill_id（如 skl-...）或技能名。' },
       },
       required: ['skill'],
       additionalProperties: false,
@@ -228,11 +230,11 @@ export const TOOL_SPECS: readonly ToolSpec[] = [
   {
     name: TOOL_NAMES.skillFilesRead,
     description:
-      '读取云端 Skill 附带的脚本、配置或参考文件正文（对应 /v3/skill/files/read）。先通过 am_skill_read 确认 skill_id 与相对路径。',
+      '读取云端 Skill 附带的脚本、配置或参考文件正文（对应 /v3/skill/files/read）。默认受 respectBindings 约束仅可读取当前专家已绑定技能的附属文件；关闭 respectBindings 时可读取团队技能。先通过 am_skill_read 确认 skill_id 与相对路径。',
     inputSchema: {
       type: 'object',
       properties: {
-        skill_id: { type: 'string', description: '技能 ID（skl-...）。' },
+        skill_id: { type: 'string', description: '技能 ID（如 skl-...）。' },
         path: { type: 'string', description: '附属文件在 Skill 内的相对路径，如 scripts/check.sh。' },
         version: { type: 'number', description: '可选：指定读取的技能版本号。' },
       },
@@ -386,6 +388,45 @@ export async function registerAssetTools($: Pick<CoreEngineInterface, 'tool'>): 
   }
 }
 
+type ScopedSkillsResult = {
+  boundIds: ReadonlySet<string> | null
+  source: 'none' | 'bindings' | 'listing'
+}
+
+/**
+ * Resolve bound skill IDs consistently with `getScopedResources` and `respectBindings`:
+ * - When `respectBindings` is false or no expert is selected -> team scope (`boundIds: null`).
+ * - When `respectBindings` is true -> prefer structured `getAgentBindings().skills`;
+ *   fall back to parsing `/v3/skill/listing` only when the bindings endpoint is unavailable;
+ *   if neither binding source is available, fail open conservatively to team scope.
+ */
+async function resolveScopedSkillIds(
+  $: ApiHost,
+  api: AgentMemoryApiContext,
+  scope: ToolScope,
+): Promise<ScopedSkillsResult> {
+  if (!api.config.respectBindings || scope.agentId === '') {
+    return { boundIds: null, source: 'none' }
+  }
+  const bindings = await getAgentBindings($, api, scope.agentId)
+  if (bindings !== null) {
+    return { boundIds: new Set(bindings.skills), source: 'bindings' }
+  }
+  const listing = await getSkillIndex($, api, scope.teamId, scope.agentId, { bypassConfig: true })
+  if (listing) {
+    const ids = trimSkillIndex(listing).ids
+    if (ids.length > 0) {
+      return { boundIds: new Set(ids), source: 'listing' }
+    }
+  }
+  return { boundIds: null, source: 'none' }
+}
+
+function findExactSkillHit(hits: readonly SkillSummary[], rawSkill: string): SkillSummary | undefined {
+  const lower = rawSkill.toLowerCase()
+  return hits.find(item => item.skill_id === rawSkill || item.name.toLowerCase() === lower)
+}
+
 export type ToolScope = AgentMemorySelection | { teamId: string; teamName: string; agentId: ''; agentName: '' }
 
 export type ToolExecutionOptions = {
@@ -535,13 +576,12 @@ export async function executeAssetTool(
     const rawTopK = Number(rawInput.top_k)
     const topK = Number.isFinite(rawTopK) ? Math.max(1, Math.min(20, Math.round(rawTopK))) : 5
     const found = await searchSkills($, api, scope.teamId, query, topK)
-    const listing = scope.agentId ? await getSkillIndex($, api, scope.teamId, scope.agentId) : null
-    const boundIds = listing ? new Set(trimSkillIndex(listing).ids) : null
+    const { boundIds } = await resolveScopedSkillIds($, api, scope)
     const hits = boundIds ? found.filter(item => boundIds.has(item.skill_id)) : found
     if (hits.length === 0) {
       if (boundIds && found.length > 0) {
         const names = [...new Set(found.map(item => item.name).filter(Boolean))]
-        return `「${query}」命中的技能未绑定给当前专家（${names.join('、')}）。请参考上下文中的 <agent-memory-skills>。`
+        return `「${query}」在团队技能库命中 ${found.length} 个技能（${names.join('、')}），但均未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。如需使用，请在 Hub 为当前专家绑定对应技能，或将 respectBindings 设为 false 后重试；当前专家已绑定技能请参考 <agent-memory-skills>。`
       }
       return `团队「${scope.teamName}」的技能库里没有匹配「${query}」的技能。`
     }
@@ -554,12 +594,44 @@ export async function executeAssetTool(
   if (toolName === FULL_TOOL_NAMES.skillRead) {
     const rawSkill = String(rawInput.skill ?? '').trim()
     if (rawSkill === '') throw new Error('skill 不能为空')
+    const { boundIds } = await resolveScopedSkillIds($, api, scope)
     let skillId = rawSkill
-    if (!rawSkill.startsWith('skl-')) {
+    if (boundIds?.has(rawSkill) || /^skl[-_]/.test(rawSkill)) {
+      skillId = rawSkill
+    } else {
       const hits = await searchSkills($, api, scope.teamId, rawSkill, 10)
-      const exact = hits.find(item => item.name.toLowerCase() === rawSkill.toLowerCase()) ?? hits[0]
-      if (!exact) throw new Error(`未找到技能「${rawSkill}」`)
-      skillId = exact.skill_id
+      if (boundIds) {
+        const boundHits = hits.filter(item => boundIds.has(item.skill_id))
+        const exactBound = findExactSkillHit(boundHits, rawSkill)
+        if (exactBound) {
+          skillId = exactBound.skill_id
+        } else {
+          const exactUnbound = findExactSkillHit(hits, rawSkill)
+          if (exactUnbound) {
+            throw new Error(
+              `技能「${exactUnbound.name}」（${exactUnbound.skill_id}）未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。请在 Hub 为当前专家绑定该技能，或将 respectBindings 设为 false 后再读取。`,
+            )
+          }
+          if (boundHits[0]) {
+            skillId = boundHits[0].skill_id
+          } else if (hits[0]) {
+            throw new Error(
+              `技能「${hits[0].name}」（${hits[0].skill_id}）未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。请在 Hub 为当前专家绑定该技能，或将 respectBindings 设为 false 后再读取。`,
+            )
+          } else {
+            throw new Error(`未找到技能「${rawSkill}」`)
+          }
+        }
+      } else {
+        const match = findExactSkillHit(hits, rawSkill) ?? hits[0]
+        if (!match) throw new Error(`未找到技能「${rawSkill}」`)
+        skillId = match.skill_id
+      }
+    }
+    if (boundIds && !boundIds.has(skillId)) {
+      throw new Error(
+        `技能 ${skillId} 未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。请先调用 am_skill_search 查看已绑定技能，或在 Hub 绑定该技能 / 将 respectBindings 设为 false 后再读取。`,
+      )
     }
     const detail = await getSkill($, api, scope.teamId, skillId)
     return clip(`# ${detail.name} (${detail.skill_id}, v${detail.version ?? '?'})\n\n${detail.content}`)
@@ -570,6 +642,12 @@ export async function executeAssetTool(
     const path = String(rawInput.path ?? '').trim()
     if (skillId === '') throw new Error('skill_id 不能为空')
     if (path === '') throw new Error('path 不能为空')
+    const { boundIds } = await resolveScopedSkillIds($, api, scope)
+    if (boundIds && !boundIds.has(skillId)) {
+      throw new Error(
+        `技能 ${skillId} 未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。请先调用 am_skill_search 查看已绑定技能，或在 Hub 绑定该技能 / 将 respectBindings 设为 false 后再读取附属文件。`,
+      )
+    }
     const version = typeof rawInput.version === 'number' && Number.isFinite(rawInput.version)
       ? Math.max(1, Math.round(rawInput.version))
       : undefined

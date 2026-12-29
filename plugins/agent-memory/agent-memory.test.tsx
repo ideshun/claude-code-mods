@@ -10,6 +10,7 @@ import {
   parseWorkspaceRules,
 } from './hooks/config'
 import { truncateVisual, visualWidth } from './hooks/i18n'
+import { SKILL_INDEX_LIMIT, trimSkillIndex } from './hooks/prompt'
 
 const BASE_OPTIONS = {
   hubUrl: 'http://hub.local:8125',
@@ -104,6 +105,11 @@ type HarnessConfig = {
   env?: Readonly<Record<string, string>>
   failRecall?: boolean
   failBindings?: boolean
+  failSkillListing?: boolean
+  bindingsItems?: Array<{ asset_type: string; asset_id: string }>
+  skillListing?: string
+  skillSearchItems?: Array<{ skill_id: string; name: string; version?: number; description: string }>
+  skillDetails?: Record<string, { name: string; version?: number; content: string }>
   extraDbAgents?: Array<{ agent_id: string; name: string; description: string; owner_user_id: string }>
   serverDefault?: { team_id: string; agent_id: string; task_id?: string } | null
   includeBorrowed?: boolean
@@ -491,7 +497,7 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
       if (cfg.failBindings) return { value: jsonResponse(null, 500, 'BINDINGS_FAIL') }
       return {
         value: jsonResponse({
-          items: [
+          items: cfg.bindingsItems ?? [
             { asset_type: 'wiki', asset_id: 'wiki-1' },
             { asset_type: 'code_graph', asset_id: 'cg-1' },
             { asset_type: 'skill', asset_id: 'skl-1' },
@@ -521,16 +527,17 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
       return { value: jsonResponse({ text: 'Wiki page body: InnoDB buffer pool sizing guide.' }) }
     }
     if (e.url.endsWith('/v3/skill/listing')) {
+      if (cfg.failSkillListing) return { value: jsonResponse(null, 500, 'LISTING_FAIL') }
       return {
         value: jsonResponse({
-          listing: '<available_skills>\n- slow-query-audit (id=skl-1): 慢查询诊断流程\n</available_skills>',
+          listing: cfg.skillListing ?? '<available_skills>\n- slow-query-audit (id=skl-1): 慢查询诊断流程\n</available_skills>',
         }),
       }
     }
     if (e.url.endsWith('/v3/skill/search')) {
       return {
         value: jsonResponse({
-          items: [
+          items: cfg.skillSearchItems ?? [
             { skill_id: 'skl-1', name: 'slow-query-audit', version: 2, description: '慢查询诊断' },
             { skill_id: 'skl-2', name: 'unbound-skill', version: 1, description: '未绑定技能' },
           ],
@@ -538,9 +545,31 @@ function setupHarness(on: Parameters<TestBody>[1], cfg: HarnessConfig = {}) {
       }
     }
     if (e.url.endsWith('/v3/skill/get')) {
+      const reqId = String(body.skill_id ?? 'skl-1')
+      const custom = cfg.skillDetails?.[reqId]
+      if (custom) {
+        return {
+          value: jsonResponse({
+            skill_id: reqId,
+            name: custom.name,
+            version: custom.version ?? 1,
+            content: custom.content,
+          }),
+        }
+      }
+      if (reqId === 'skl-2') {
+        return {
+          value: jsonResponse({
+            skill_id: 'skl-2',
+            name: 'unbound-skill',
+            version: 1,
+            content: '## Unbound Steps\n1. Team shared workflow',
+          }),
+        }
+      }
       return {
         value: jsonResponse({
-          skill_id: 'skl-1',
+          skill_id: reqId,
           name: 'slow-query-audit',
           version: 2,
           content: '## Steps\n1. Run EXPLAIN ANALYZE\n2. Check indexes',
@@ -3078,4 +3107,216 @@ test('loadTeamSharedExperts=true matches shared experts in bar search submit and
   expect(await bar.find({ key: 'am:bar-search' })).toBeUndefined()
   expect((await bar.find({ key: 'am:agent' }))?.text).toContain('他人共享专家')
   await bar.unmount()
+})
+
+test('respectBindings=true enforces structured bindings.skills (including underscore/dot IDs) consistently across skill search, read, and files read', {
+  options: { ...BASE_OPTIONS, respectBindings: true, skillIndex: false },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    bindingsItems: [
+      { asset_type: 'wiki', asset_id: 'wiki-1' },
+      { asset_type: 'skill', asset_id: 'skl_team_01' },
+      { asset_type: 'skill', asset_id: 'team.skill_v2' },
+    ],
+    // Deliberately make listing fail to prove structured bindings.skills is authoritative and does not need listing.
+    failSkillListing: true,
+    skillSearchItems: [
+      { skill_id: 'skl_team_01', name: 'feature-flow', version: 3, description: '团队特性交付流程' },
+      { skill_id: 'team.skill_v2', name: 'design-spec', version: 2, description: '设计稿转代码规范' },
+      { skill_id: 'skl-unbound', name: 'team-general', version: 1, description: '未绑定团队通用技能' },
+    ],
+    skillDetails: {
+      skl_team_01: { name: 'feature-flow', version: 3, content: '## Feature Flow\n1. Plan\n2. Ship' },
+      'team.skill_v2': { name: 'design-spec', version: 2, content: '## Design Spec\n1. Inspect tokens' },
+      'skl-unbound': { name: 'team-general', version: 1, content: '## Unbound Body' },
+    },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  // Search returns bound underscore/dot skill IDs and hides unbound skills.
+  const searchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_search', query: '流程' } as any)
+  expect(searchRes.isError).toBeFalsy()
+  expect(String(searchRes.result)).toContain('skl_team_01')
+  expect(String(searchRes.result)).toContain('team.skill_v2')
+  expect(String(searchRes.result)).not.toContain('skl-unbound')
+
+  // Bound skills can be read by underscore ID, dot ID, or skill name, and their files can be read.
+  const readByUnderscoreId = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'skl_team_01' } as any)
+  expect(readByUnderscoreId.isError).toBeFalsy()
+  expect(String(readByUnderscoreId.result)).toContain('Feature Flow')
+
+  const readByDotId = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'team.skill_v2' } as any)
+  expect(readByDotId.isError).toBeFalsy()
+  expect(String(readByDotId.result)).toContain('Design Spec')
+
+  const readByName = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'feature-flow' } as any)
+  expect(readByName.isError).toBeFalsy()
+  expect(String(readByName.result)).toContain('Feature Flow')
+
+  const fileBound = await $.tool.call({
+    tool: 'mcp__agent-memory__am_skill_files_read',
+    skill_id: 'skl_team_01',
+    path: 'scripts/check.sh',
+  } as any)
+  expect(fileBound.isError).toBeFalsy()
+  expect(String(fileBound.result)).toContain('check-slow-log')
+
+  // Unbound skills are blocked consistently across am_skill_read (ID & name) and am_skill_files_read without hitting backend read endpoints.
+  const getCallsBefore = h.httpCalls.filter(c => c.url.endsWith('/v3/skill/get')).length
+  const fileCallsBefore = h.httpCalls.filter(c => c.url.endsWith('/v3/skill/files/read')).length
+
+  const readUnboundId = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'skl-unbound' } as any)
+  expect(readUnboundId.isError).toBe(true)
+  expect(String(readUnboundId.result)).toContain('respectBindings')
+
+  const readUnboundName = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'team-general' } as any)
+  expect(readUnboundName.isError).toBe(true)
+  expect(String(readUnboundName.result)).toContain('respectBindings')
+
+  const fileUnbound = await $.tool.call({
+    tool: 'mcp__agent-memory__am_skill_files_read',
+    skill_id: 'skl-unbound',
+    path: 'scripts/check.sh',
+  } as any)
+  expect(fileUnbound.isError).toBe(true)
+  expect(String(fileUnbound.result)).toContain('respectBindings')
+
+  expect(h.httpCalls.filter(c => c.url.endsWith('/v3/skill/get')).length).toBe(getCallsBefore)
+  expect(h.httpCalls.filter(c => c.url.endsWith('/v3/skill/files/read')).length).toBe(fileCallsBefore)
+})
+
+test('respectBindings=true explains respectBindings restriction when search hits only unbound team skills', {
+  options: { ...BASE_OPTIONS, respectBindings: true },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    bindingsItems: [{ asset_type: 'skill', asset_id: 'skl-1' }],
+    skillSearchItems: [
+      { skill_id: 'skl-2', name: 'team-shared-guide', version: 1, description: '未绑定团队技能' },
+    ],
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const searchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_search', query: 'guide' } as any)
+  expect(searchRes.isError).toBeFalsy()
+  expect(String(searchRes.result)).toContain('team-shared-guide')
+  expect(String(searchRes.result)).toContain('respectBindings')
+})
+
+test('respectBindings=true degrades to /v3/skill/listing (with relaxed ID regex) when agent-fixed-asset is unavailable', {
+  options: { ...BASE_OPTIONS, respectBindings: true },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    failBindings: true,
+    skillListing: '<available_skills>\n- custom-flow (id=skl_legacy_01): 旧版 Hub 绑定技能\n- dot-flow (id=team.skill_2): 点号 ID 技能\n</available_skills>',
+    skillSearchItems: [
+      { skill_id: 'skl_legacy_01', name: 'custom-flow', version: 1, description: '旧版 Hub 绑定技能' },
+      { skill_id: 'team.skill_2', name: 'dot-flow', version: 1, description: '点号 ID 技能' },
+      { skill_id: 'skl-unbound', name: 'unbound-skill', version: 1, description: '未绑定技能' },
+    ],
+    skillDetails: {
+      skl_legacy_01: { name: 'custom-flow', version: 1, content: '## Legacy Bound' },
+    },
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const searchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_search', query: 'flow' } as any)
+  expect(String(searchRes.result)).toContain('skl_legacy_01')
+  expect(String(searchRes.result)).toContain('team.skill_2')
+  expect(String(searchRes.result)).not.toContain('skl-unbound')
+
+  const readBound = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'skl_legacy_01' } as any)
+  expect(readBound.isError).toBeFalsy()
+  expect(String(readBound.result)).toContain('Legacy Bound')
+
+  const readUnbound = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'skl-unbound' } as any)
+  expect(readUnbound.isError).toBe(true)
+  expect(String(readUnbound.result)).toContain('respectBindings')
+})
+
+test('respectBindings=true fails open to team scope when both agent-fixed-asset and /v3/skill/listing fail', {
+  options: { ...BASE_OPTIONS, respectBindings: true },
+}, async ($, on) => {
+  const h = setupHarness(on, {
+    failBindings: true,
+    failSkillListing: true,
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const searchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_search', query: 'skill' } as any)
+  expect(searchRes.isError).toBeFalsy()
+  expect(String(searchRes.result)).toContain('slow-query-audit')
+  expect(String(searchRes.result)).toContain('unbound-skill')
+
+  const readRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'unbound-skill' } as any)
+  expect(readRes.isError).toBeFalsy()
+  expect(String(readRes.result)).toContain('Team shared workflow')
+})
+
+test('respectBindings=false allows team-wide skill search, read (by ID & name), and files read for unbound skills', {
+  options: { ...BASE_OPTIONS, respectBindings: false },
+}, async ($, on) => {
+  const h = setupHarness(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await h.flush()
+
+  const searchRes = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_search', query: 'skill' } as any)
+  expect(searchRes.isError).toBeFalsy()
+  expect(String(searchRes.result)).toContain('slow-query-audit')
+  expect(String(searchRes.result)).toContain('unbound-skill')
+
+  const readByName = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'unbound-skill' } as any)
+  expect(readByName.isError).toBeFalsy()
+  expect(String(readByName.result)).toContain('Team shared workflow')
+
+  const readById = await $.tool.call({ tool: 'mcp__agent-memory__am_skill_read', skill: 'skl-2' } as any)
+  expect(readById.isError).toBeFalsy()
+  expect(String(readById.result)).toContain('Team shared workflow')
+
+  const fileRes = await $.tool.call({
+    tool: 'mcp__agent-memory__am_skill_files_read',
+    skill_id: 'skl-2',
+    path: 'scripts/check.sh',
+  } as any)
+  expect(fileRes.isError).toBeFalsy()
+  expect(String(fileRes.result)).toContain('check-slow-log')
+
+  // respectBindings=false must not query agent-fixed-asset for skill tools.
+  expect(h.httpCalls.some(c => c.url.endsWith('/v3/meta/agent-fixed-asset/list-with-detail'))).toBe(false)
+})
+
+test('trimSkillIndex extracts underscore/dot IDs and preserves 10+ skills before truncating at SKILL_INDEX_LIMIT', () => {
+  expect(SKILL_INDEX_LIMIT).toBe(4000)
+
+  // 12 realistic skills (~2400 chars, previously truncated at 1800) must all survive intact.
+  const entries = Array.from({ length: 12 }, (_, idx) => {
+    const id = idx % 3 === 0 ? `skl_team_${idx + 1}` : idx % 3 === 1 ? `team.skill_${idx + 1}` : `skl-${idx + 1}`
+    return `- skill-item-${idx + 1} (id=${id}): ${'这是一段用于描述技能适用场景与核心步骤的说明文字'.repeat(6)}\n  tags: delivery, check, standard-${idx + 1}`
+  })
+  const mediumListing = `<available_skills>\n${entries.join('\n')}\n</available_skills>`
+  const mediumTrimmed = trimSkillIndex(mediumListing)
+  expect(mediumTrimmed.text.length).toBeGreaterThan(1800)
+  expect(mediumTrimmed.text.length).toBeLessThanOrEqual(SKILL_INDEX_LIMIT)
+  expect(mediumTrimmed.text).not.toContain('技能目录已截断')
+  expect(mediumTrimmed.text).toContain('skill-item-12')
+  expect(mediumTrimmed.ids).toEqual([
+    'skl_team_1', 'team.skill_2', 'skl-3',
+    'skl_team_4', 'team.skill_5', 'skl-6',
+    'skl_team_7', 'team.skill_8', 'skl-9',
+    'skl_team_10', 'team.skill_11', 'skl-12',
+  ])
+
+  // Listings exceeding SKILL_INDEX_LIMIT truncate text at the boundary while retaining all parsed IDs.
+  const manyEntries = Array.from({ length: 35 }, (_, idx) =>
+    `- skill-${idx + 1} (id=skl_bulk_${idx + 1}): ${'详细技能执行步骤与注意事项说明'.repeat(8)}`,
+  )
+  const longListing = `<available_skills>\n${manyEntries.join('\n')}\n</available_skills>`
+  const longTrimmed = trimSkillIndex(longListing)
+  expect(longTrimmed.text).toContain('技能目录已截断')
+  expect(longTrimmed.text.indexOf('\n…（技能目录已截断')).toBe(SKILL_INDEX_LIMIT)
+  expect(longTrimmed.ids.length).toBe(35)
+  expect(longTrimmed.ids[34]).toBe('skl_bulk_35')
 })
