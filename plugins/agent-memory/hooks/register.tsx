@@ -67,6 +67,7 @@ import type { LocalSkillCandidate } from './local-import'
 import {
   effectiveFlags,
   evaluateActivation,
+  explainEndpointReason,
   isConfigured,
   kernelBaseOf,
   keyHintOf,
@@ -131,6 +132,9 @@ const SESSION_MESSAGE_LIMIT = 40
 
 const IGNORED_ORIGINS = new Set(['task-notification', 'scheduled-trigger', 'peer'])
 const OUR_TOOL_SET = new Set<string>(Object.values(FULL_TOOL_NAMES))
+/** Hub 不可达时，自动触发的目录同步在此时间内不重复尝试，避免每轮提问都等待一次请求超时。 */
+const SYNC_RETRY_COOLDOWN_MS = 30000
+const DEBUG_LOG_CHAR_LIMIT = 256 * 1024
 
 /**
  * Live authoritative runtime state for the active session.
@@ -166,8 +170,12 @@ type Runtime = {
   recentSelections: AgentMemorySelection[]
   announcedSelectionKey: string
   lastSyncError: string
+  lastSyncFailedAt: number
   allowedWorkspaces: string[]
   ignoredWorkspaces: string[]
+  /** 仅来自 settings.json 跨身份合并的规则（小写），运行时增删清单时不写入持久化存储。 */
+  settingsOnlyAllowed: string[]
+  settingsOnlyIgnored: string[]
   knownWorkspaces: string[]
   firstTurnConfirmed: boolean
   firstTurnAsking: boolean
@@ -326,10 +334,11 @@ async function recoverStaleWorkspace($: EngineInterface, rt: Runtime): Promise<b
   if (rt.workspaceRecoverInFlight) return rt.workspaceRecoverInFlight
   if (!rt.workspaceKeyStale) return false
   const run = runStaleWorkspaceRecovery($, rt)
-  rt.workspaceRecoverInFlight = run.finally(() => {
-    if (rt.workspaceRecoverInFlight === run) rt.workspaceRecoverInFlight = null
+  const tracked: Promise<boolean> = run.finally(() => {
+    if (rt.workspaceRecoverInFlight === tracked) rt.workspaceRecoverInFlight = null
   })
-  return rt.workspaceRecoverInFlight
+  rt.workspaceRecoverInFlight = tracked
+  return tracked
 }
 
 /**
@@ -370,6 +379,10 @@ export const amDebugLog = async ($: EngineInterface, event: string, data: Record
       prev = ''
     }
     const line = `${new Date().toISOString()} ${JSON.stringify({ event, ...data })}\n`
+    if (prev.length > DEBUG_LOG_CHAR_LIMIT) {
+      const tail = prev.slice(-DEBUG_LOG_CHAR_LIMIT)
+      prev = tail.slice(tail.indexOf('\n') + 1)
+    }
     await $.fs.write(path, `${prev}${line}`)
   } catch {
     // 诊断失败不影响主流程
@@ -1038,6 +1051,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       rt.activeTeamId = preferredTeamId
       rt.recentSelections = persisted.recentSelections
       rt.lastSyncError = ''
+      rt.lastSyncFailedAt = 0
 
       await update($, catalogAtom, prev => ({
         ...prev,
@@ -1061,6 +1075,7 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       if (gen !== rt.generation || rt.ended) return
       const errMsg = errorMessage(error)
       rt.lastSyncError = errMsg
+      rt.lastSyncFailedAt = await $.clock.now().catch(() => 0)
       try {
         $.ui.log(`agent-memory syncCatalog failed: ${errMsg}`, { to: 'debug' })
       } catch {
@@ -1077,16 +1092,24 @@ async function syncCatalog($: EngineInterface, rt: Runtime, force = false): Prom
       }
     }
   })()
-  rt.syncInFlight = run.finally(() => {
-    if (rt.syncInFlight === run) rt.syncInFlight = null
+  const tracked: Promise<void> = run.finally(() => {
+    if (rt.syncInFlight === tracked) rt.syncInFlight = null
   })
-  return rt.syncInFlight
+  rt.syncInFlight = tracked
+  return tracked
 }
 
-async function ensureSelection($: EngineInterface, rt: Runtime): Promise<AgentMemorySelection | null> {
+async function ensureSelection(
+  $: EngineInterface,
+  rt: Runtime,
+  options?: { respectCooldown?: boolean },
+): Promise<AgentMemorySelection | null> {
   if (rt.sessionSkipped) return null
   if (rt.selection) return rt.selection
   if (!rt.configured) return null
+  if (options?.respectCooldown && !rt.syncInFlight && rt.lastSyncFailedAt > 0) {
+    if (await $.clock.now() - rt.lastSyncFailedAt < SYNC_RETRY_COOLDOWN_MS) return null
+  }
   await syncCatalog($, rt, false)
   return rt.sessionSkipped ? null : rt.selection
 }
@@ -1094,6 +1117,7 @@ async function ensureSelection($: EngineInterface, rt: Runtime): Promise<AgentMe
 async function resolveToolScope($: EngineInterface, rt: Runtime): Promise<ToolScope> {
   const selection = await ensureSelection($, rt)
   if (selection) return selection
+  if (rt.lastSyncError !== '') throw new Error(rt.lastSyncError)
   const teams = await listTeams($, rt.api)
   const first = teams[0]
   if (!first) throw new Error('当前 userKey 下没有可见团队')
@@ -2767,6 +2791,10 @@ async function toggleIgnoreCurrentModelAction($: EngineInterface, rt: Runtime, m
   return norm
 }
 
+function withoutSettingsOnly(rules: readonly string[], settingsOnly: readonly string[]): string[] {
+  return rules.filter(item => !settingsOnly.includes(item.toLowerCase()))
+}
+
 async function addWorkspaceRuleAction(
   $: EngineInterface,
   rt: Runtime,
@@ -2776,6 +2804,9 @@ async function addWorkspaceRuleAction(
   const clean = normalizeWorkspaceRule(rawEntry && rawEntry.trim() !== '' ? rawEntry : rt.workspaceKey)
   if (clean === '' || clean === '/') return ''
   const key = clean.toLowerCase()
+  // 用户显式添加的规则归运行时清单所有，即使 settings.json 中已有同名规则。
+  if (list === 'allow') rt.settingsOnlyAllowed = rt.settingsOnlyAllowed.filter(item => item !== key)
+  else rt.settingsOnlyIgnored = rt.settingsOnlyIgnored.filter(item => item !== key)
   if (list === 'allow') {
     const nextAllow = rt.allowedWorkspaces.some(item => item.toLowerCase() === key)
       ? rt.allowedWorkspaces
@@ -2784,8 +2815,8 @@ async function addWorkspaceRuleAction(
     rt.allowedWorkspaces = nextAllow
     rt.ignoredWorkspaces = nextIgnore
     await Promise.all([
-      saveAllowedWorkspaces($, nextAllow),
-      saveIgnoredWorkspaces($, nextIgnore),
+      saveAllowedWorkspaces($, withoutSettingsOnly(nextAllow, rt.settingsOnlyAllowed)),
+      saveIgnoredWorkspaces($, withoutSettingsOnly(nextIgnore, rt.settingsOnlyIgnored)),
     ])
   } else {
     const nextIgnore = rt.ignoredWorkspaces.some(item => item.toLowerCase() === key)
@@ -2795,8 +2826,8 @@ async function addWorkspaceRuleAction(
     rt.ignoredWorkspaces = nextIgnore
     rt.allowedWorkspaces = nextAllow
     await Promise.all([
-      saveIgnoredWorkspaces($, nextIgnore),
-      saveAllowedWorkspaces($, nextAllow),
+      saveIgnoredWorkspaces($, withoutSettingsOnly(nextIgnore, rt.settingsOnlyIgnored)),
+      saveAllowedWorkspaces($, withoutSettingsOnly(nextAllow, rt.settingsOnlyAllowed)),
     ])
   }
   await update($, uiAtom, prev => ({ ...prev, workspaceDraft: '' }))
@@ -2829,10 +2860,10 @@ async function removeWorkspaceRuleAction(
   const key = clean.toLowerCase()
   if (list === 'allow') {
     rt.allowedWorkspaces = rt.allowedWorkspaces.filter(item => item.toLowerCase() !== key)
-    await saveAllowedWorkspaces($, rt.allowedWorkspaces)
+    await saveAllowedWorkspaces($, withoutSettingsOnly(rt.allowedWorkspaces, rt.settingsOnlyAllowed))
   } else {
     rt.ignoredWorkspaces = rt.ignoredWorkspaces.filter(item => item.toLowerCase() !== key)
-    await saveIgnoredWorkspaces($, rt.ignoredWorkspaces)
+    await saveIgnoredWorkspaces($, withoutSettingsOnly(rt.ignoredWorkspaces, rt.settingsOnlyIgnored))
   }
   await refreshEndpointContext($, rt, { syncIfActivated: true })
   safeInvalidatePromptContext($)
@@ -2974,8 +3005,11 @@ export const register: Register = (on, options) => {
     recentSelections: [],
     announcedSelectionKey: '',
     lastSyncError: '',
+    lastSyncFailedAt: 0,
     allowedWorkspaces: [],
     ignoredWorkspaces: [],
+    settingsOnlyAllowed: [],
+    settingsOnlyIgnored: [],
     knownWorkspaces: [],
     firstTurnConfirmed: false,
     firstTurnAsking: false,
@@ -3042,6 +3076,7 @@ export const register: Register = (on, options) => {
     rt.recentSelections = []
     rt.announcedSelectionKey = ''
     rt.lastSyncError = ''
+    rt.lastSyncFailedAt = 0
     rt.firstTurnConfirmed = false
     rt.firstTurnAsking = false
     rt.firstTurnAborted = false
@@ -3174,6 +3209,11 @@ export const register: Register = (on, options) => {
     const crossIdentityRules = parseCrossIdentityWorkspaceRules(settingsText)
     rt.allowedWorkspaces = [...new Set([...persisted.allowedWorkspaces, ...crossIdentityRules.allowedWorkspaces])]
     rt.ignoredWorkspaces = [...new Set([...persisted.ignoredWorkspaces, ...crossIdentityRules.ignoredWorkspaces])]
+    const lowerSet = (rules: readonly string[]) => new Set(rules.map(item => item.toLowerCase()))
+    const persistedAllowed = lowerSet(persisted.allowedWorkspaces)
+    const persistedIgnored = lowerSet(persisted.ignoredWorkspaces)
+    rt.settingsOnlyAllowed = [...lowerSet(crossIdentityRules.allowedWorkspaces)].filter(item => !persistedAllowed.has(item))
+    rt.settingsOnlyIgnored = [...lowerSet(crossIdentityRules.ignoredWorkspaces)].filter(item => !persistedIgnored.has(item))
     rt.knownWorkspaces = await discoverCandidateWorkspaces($, rt, persisted.knownWorkspaces)
     if (gen !== rt.generation || rt.ended) return result
     const flags = effectiveFlags(rt.config, persisted.toggles, rt.localConfig)
@@ -3266,8 +3306,8 @@ export const register: Register = (on, options) => {
       currentBaseUrl: baseUrl,
       currentWorkspace: rt.workspaceKey,
       ignoredModels: persisted.ignoredModels,
-      allowedWorkspaces: persisted.allowedWorkspaces,
-      ignoredWorkspaces: persisted.ignoredWorkspaces,
+      allowedWorkspaces: rt.allowedWorkspaces,
+      ignoredWorkspaces: rt.ignoredWorkspaces,
       knownWorkspaces: rt.knownWorkspaces,
       endpointActive: verdict.active,
       endpointReason: verdict.reason,
@@ -3380,6 +3420,7 @@ export const register: Register = (on, options) => {
     rt.lastContextProfileKey = ''
     rt.announcedSelectionKey = ''
     rt.lastSyncError = ''
+    rt.lastSyncFailedAt = 0
     rt.turnTools = []
     rt.syncInFlight = null
     await update($, catalogAtom, prev => ({
@@ -3416,6 +3457,14 @@ export const register: Register = (on, options) => {
       rt.lastProfileActivityKey = ''
       rt.lastContextProfileKey = ''
       rt.turnTools = []
+      rt.lastSyncError = ''
+      rt.lastSyncFailedAt = 0
+      // /branch 延续同一段对话；/clear 与 /resume 换了会话，不能把上一会话的内容带过去。
+      if (e.command !== 'branch') {
+        rt.sessionMessages = []
+        rt.activeTask = null
+        await update($, catalogAtom, prev => ({ ...prev, activeTask: null }))
+      }
       rt.syncInFlight = null
       if (rt.configured && isEndpointActive(rt)) {
         void syncCatalog($, rt, false)
@@ -3442,7 +3491,7 @@ export const register: Register = (on, options) => {
     if (!flags.injectMemory) return base
     if (flags.pickOnFirstTurn && !rt.firstTurnConfirmed) return base
 
-    const selection = await ensureSelection($, rt)
+    const selection = await ensureSelection($, rt, { respectCooldown: true })
     if (!selection) return base
 
     const sessionId = await getSessionId($, rt)
@@ -3493,7 +3542,7 @@ export const register: Register = (on, options) => {
     const isAnalysis = e.traits.includes('analysis')
     if (!isAnalysis) rt.composeObserved = true
 
-    const selection = isAnalysis ? rt.selection : await ensureSelection($, rt)
+    const selection = isAnalysis ? rt.selection : await ensureSelection($, rt, { respectCooldown: true })
     if (!selection) return base
 
     const sessionId = await getSessionId($, rt)
@@ -3559,7 +3608,7 @@ export const register: Register = (on, options) => {
       configured: rt.configured,
       active: isEndpointActive(rt),
       firstTurnConfirmed: rt.firstTurnConfirmed,
-      text: query.slice(0, 30),
+      textChars: query.length,
     })
 
     const flags = effectiveFlags(rt.config, rt.toggles, rt.localConfig)
@@ -3591,7 +3640,7 @@ export const register: Register = (on, options) => {
           rt.firstTurnAborted = false
           await update($, uiAtom, prev => (prev.firstTurnAborted ? { ...prev, firstTurnAborted: false } : prev)).catch(() => {})
         }
-        await ensureSelection($, rt)
+        await ensureSelection($, rt, { respectCooldown: true })
         // On Claude Desktop 2.1.358, after Stop aborts a 0-message AskUserQuestion (discardPendingTurn),
         // the host stops painting AbovePrompt on retry; offer an in-place "Switch Team / Expert" option
         // ONLY on post-Stop retry so normal first turns keep the clean 2-option + searchable-card flow.
@@ -3659,7 +3708,7 @@ export const register: Register = (on, options) => {
 
     if (!flags.injectMemory || rt.sessionSkipped) return next(e)
 
-    const selection = await ensureSelection($, rt)
+    const selection = await ensureSelection($, rt, { respectCooldown: true })
     if (!selection) return next(e)
 
     const sessionId = await getSessionId($, rt)
@@ -3751,6 +3800,11 @@ export const register: Register = (on, options) => {
     const toolName: string = e.tool
     if (OUR_TOOL_SET.has(toolName)) {
       try {
+        await recoverStaleWorkspace($, rt)
+        if (rt.configured && !isEndpointActive(rt)) {
+          const allowRules = [...new Set([...rt.config.allowedWorkspaces, ...rt.allowedWorkspaces])]
+          throw new Error(`Agent Memory 在当前会话未启用，未请求 Hub：${explainEndpointReason('zh', rt.endpointReason, allowRules)}`)
+        }
         if (toolName === FULL_TOOL_NAMES.expertList) {
           if (!rt.configured) throw new Error('Agent Memory 尚未配置 hubUrl 与 userKey。')
           const refresh = toolArgs.refresh === true
@@ -3787,7 +3841,8 @@ export const register: Register = (on, options) => {
           } else {
             for (const team of teams) {
               const owned = (agentsByTeam[team.teamId] ?? []).filter(a => isUsableExpert(a, rt.config.loadTeamSharedExperts))
-              lines.push(`团队：${team.name}（${team.teamId}，可用专家 ${owned.length} 位，含团队共享）`)
+              const sharedSuffix = rt.config.loadTeamSharedExperts ? '，含团队共享' : ''
+              lines.push(`团队：${team.name}（${team.teamId}，可用专家 ${owned.length} 位${sharedSuffix}）`)
               for (const agent of owned.slice(0, 20)) {
                 const currentMark = rt.selection?.agentId === agent.agentId && !rt.sessionSkipped ? ' [当前]' : ''
                 const sharedMark = !agent.owned ? ' [共享]' : ''
@@ -3838,7 +3893,7 @@ export const register: Register = (on, options) => {
           }
           if (!picked) {
             const activeTeamId = targetTeams[0]?.teamId ?? ''
-            const fuzzy = filterAgents({ teams: targetTeams, agentsByTeam }, activeTeamId, rawTarget)[0]
+            const fuzzy = filterAgents({ teams: targetTeams, agentsByTeam }, activeTeamId, rawTarget, rt.config.loadTeamSharedExperts)[0]
             if (fuzzy) {
               picked = {
                 teamId: fuzzy.teamId,
@@ -3893,6 +3948,11 @@ export const register: Register = (on, options) => {
             ...prev,
             update: { at: now, ...record },
           }))
+          if (scope.agentId !== '' && (record.layer === 'L2' || record.layer === 'L3')) {
+            rt.lastContextProfileKey = ''
+            rt.api.profileCache.delete(`${scope.teamId}:${scope.agentId}`)
+            safeInvalidatePromptContext($)
+          }
         }, {
           includeBorrowedMemories: flags.includeBorrowedMemories,
           allowSkillWrite: flags.allowSkillWrite,
@@ -4384,7 +4444,10 @@ export const register: Register = (on, options) => {
         lines.push(msg(locale, '执行 `/expert import-local skills`、`/expert import-local sessions` 或 `/expert import-local all` 导入到当前专家。', 'Run `/expert import-local skills|sessions|all` to import into the active expert.'))
         return { text: lines.join('\n') }
       }
-      const mode: 'skills' | 'sessions' | 'all' = modeRaw === 'skills' || modeRaw === 'sessions' ? modeRaw : 'all'
+      if (modeRaw !== 'skills' && modeRaw !== 'sessions' && modeRaw !== 'all') {
+        return { text: msg(locale, `未知参数「${modeRaw}」，未执行导入。用法：/expert import-local [list | skills | sessions | all]`, `Unknown argument "${modeRaw}"; nothing was imported. Usage: /expert import-local [list | skills | sessions | all]`) }
+      }
+      const mode: 'skills' | 'sessions' | 'all' = modeRaw
       try {
         const summary = await importLocalAssetsAction($, rt, mode)
         return { text: summary }
@@ -4443,7 +4506,7 @@ export const register: Register = (on, options) => {
       const lines: string[] = []
       for (const team of rt.teams) {
         const agents = await loadAgentsForTeam($, rt, team.teamId, false)
-        const owned = agents.filter(agent => agent.owned)
+        const owned = agents.filter(agent => isUsableExpert(agent, rt.config.loadTeamSharedExperts))
         lines.push(`• ${team.name} (${team.teamId})`)
         if (owned.length === 0) {
           lines.push(msg(locale, '  (无可用专家)', '  (no usable experts)'))
@@ -4451,7 +4514,8 @@ export const register: Register = (on, options) => {
           for (const agent of owned) {
             const mark = rt.selection?.agentId === agent.agentId ? '*' : '-'
             const defTag = rt.serverDefault?.agentId === agent.agentId ? msg(locale, ' [默认]', ' [default]') : ''
-            lines.push(`  ${mark} ${agent.name}${defTag} (${agent.agentId})${agent.description ? ` — ${agent.description}` : ''}`)
+            const sharedTag = agent.owned ? '' : msg(locale, ' [共享]', ' [shared]')
+            lines.push(`  ${mark} ${agent.name}${sharedTag}${defTag} (${agent.agentId})${agent.description ? ` — ${agent.description}` : ''}`)
           }
         }
       }
@@ -4468,7 +4532,7 @@ export const register: Register = (on, options) => {
       for (const team of rt.teams) {
         const agents = await loadAgentsForTeam($, rt, team.teamId, false)
         for (const agent of agents) {
-          if (!agent.owned) continue
+          if (!isUsableExpert(agent, rt.config.loadTeamSharedExperts)) continue
           const exact = agent.agentId.toLowerCase() === needle || agent.name.toLowerCase() === needle
           const partial = `${team.name}/${agent.name} ${agent.agentId}`.toLowerCase().includes(needle)
           if (exact) {
@@ -4498,7 +4562,7 @@ export const register: Register = (on, options) => {
         const list = matches.slice(0, 8).map(item => `- ${item.teamName} / ${item.agentName} (${item.agentId})`).join('\n')
         return { text: msg(locale, `匹配到多个专家，请更精确指定：\n${list}`, `Multiple matches found; please be more specific:\n${list}`) }
       }
-      return { text: msg(locale, `未找到匹配「${arg}」的可用专家（本人创建或团队共享）。`, `No owned expert matching "${arg}".`) }
+      return { text: msg(locale, `未找到匹配「${arg}」的可用专家（本人创建或团队共享）。`, `No usable expert matching "${arg}".`) }
     }
 
     return {

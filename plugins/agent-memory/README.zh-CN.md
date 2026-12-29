@@ -116,7 +116,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 > 4. `defaultAgentId` →
 > 5. 首个本人名下可用专家（开启 `autoSelectExpert` 时）。
 >
-> 仅可选择属于当前 `userKey` 名下（`owner_user_id` 匹配）的专家，非本人专家会自动隐藏。
+> 默认仅可选择属于当前 `userKey` 名下（`owner_user_id` 匹配）的专家；开启 `loadTeamSharedExperts` 后还包含团队共享专家，队友的私密专家始终隐藏。
 
 ### 3. 记忆召回与上下文注入
 

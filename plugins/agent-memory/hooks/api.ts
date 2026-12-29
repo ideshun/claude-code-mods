@@ -453,13 +453,19 @@ export async function listL2ScenesByBlock(
     .filter((entry): entry is L2SceneEntry => entry !== null)
 }
 
+/** Own-memory reads and writes must never land on a borrowed block owned by another expert. */
+function requireOwnBlockId(info: { blockId: string }): string {
+  if (info.blockId === '') throw new Error('Agent has no own memory block.')
+  return info.blockId
+}
+
 export async function getL3CoreMemory(
   $: ApiHost,
   api: AgentMemoryApiContext,
   selection: AgentMemorySelection,
   force = false,
 ): Promise<string> {
-  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId, force)
+  const blockId = requireOwnBlockId(await getBlockInfo($, api, selection.teamId, selection.agentId, force))
   return getL3CoreMemoryByBlock($, api, blockId)
 }
 
@@ -469,7 +475,7 @@ export async function listL2Scenes(
   selection: AgentMemorySelection,
   force = false,
 ): Promise<L2SceneEntry[]> {
-  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId, force)
+  const blockId = requireOwnBlockId(await getBlockInfo($, api, selection.teamId, selection.agentId, force))
   return listL2ScenesByBlock($, api, blockId)
 }
 
@@ -484,7 +490,7 @@ export async function readL2Scene(
   if (cleanPath === '') throw new Error('L2 scene path is required.')
   const blockId = blockIdOverride && blockIdOverride.trim() !== ''
     ? blockIdOverride.trim()
-    : (await getBlockInfo($, api, selection.teamId, selection.agentId)).blockId
+    : requireOwnBlockId(await getBlockInfo($, api, selection.teamId, selection.agentId))
   const data = await chatMemory($, api, 'layer', { block_id: blockId, layer: 'L2', path: cleanPath })
   const items = Array.isArray(data.items) ? data.items.map(asObject) : []
   const first = items[0]
@@ -533,7 +539,7 @@ export async function getAgentProfile(
     includeL3 ? getL3CoreMemory($, api, selection, Boolean(options?.force)) : Promise.resolve(''),
     includeL2 ? listL2Scenes($, api, selection, Boolean(options?.force)) : Promise.resolve([] as L2SceneEntry[]),
     includeSkills ? getSkillIndex($, api, selection.teamId, selection.agentId) : Promise.resolve(null),
-    includeKnowledge ? getScopedResources($, api, selection).then(res => res.items) : Promise.resolve([] as KnowledgeResource[]),
+    includeKnowledge ? getScopedResources($, api, selection).then(res => (res.bindingsUnavailable ? [] : res.items)) : Promise.resolve([] as KnowledgeResource[]),
     includeBorrowed ? getBlockInfo($, api, selection.teamId, selection.agentId, Boolean(options?.force)) : Promise.resolve(null),
   ])
 
@@ -745,6 +751,7 @@ function parseChatMemoryBlockId(blockId: string): { teamId: string; agentId: str
   return { teamId: inner.slice(0, idx), agentId: inner.slice(idx + 1) }
 }
 
+/** `blockId` is empty when the expert only has borrowed blocks; own reads/writes must go through `requireOwnBlockId`. */
 export async function getBlockInfo(
   $: ApiHost,
   api: AgentMemoryApiContext,
@@ -760,9 +767,9 @@ export async function getBlockInfo(
   const data = await chatMemory($, api, 'agent-fixed', { agent_id: agentId })
   const items = Array.isArray(data.items) ? data.items.map(asObject) : []
   const selfBlockId = `chat_memory-${teamId}-${agentId}`
-  const match = items.find(item => item.agent_id === agentId || item.id === selfBlockId) ?? items[0]
+  const match = items.find(item => item.agent_id === agentId || item.id === selfBlockId)
   const id = match && typeof match.id === 'string' ? match.id : ''
-  if (id === '') throw new Error('Agent has no memory block.')
+  if (id === '' && items.length === 0) throw new Error('Agent has no memory block.')
   const rawCounts = match?.layer_counts
   const counts = rawCounts && typeof rawCounts === 'object' && !Array.isArray(rawCounts)
     ? (rawCounts as AgentMemoryLayerCounts)
@@ -809,7 +816,14 @@ export async function recallMemories(
   api: AgentMemoryApiContext,
   selection: AgentMemorySelection,
   query: string,
-  overrides?: { layers?: AgentMemoryLayer[]; limit?: number; path?: string; includeBorrowed?: boolean },
+  overrides?: {
+    layers?: AgentMemoryLayer[]
+    limit?: number
+    path?: string
+    includeBorrowed?: boolean
+    /** Receives per-source failures so callers can report partial results instead of hiding them. */
+    onError?: (message: string) => void
+  },
 ): Promise<AgentMemoryHit[]> {
   const blockInfo = await getBlockInfo($, api, selection.teamId, selection.agentId)
   const { blockId } = blockInfo
@@ -820,10 +834,18 @@ export async function recallMemories(
   const cleanPath = (overrides?.path ?? '').trim()
   const collected: AgentMemoryHit[] = []
   const seen = new Set<string>()
+  const errors: string[] = []
+  const recordError = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    errors.push(message)
+    overrides?.onError?.(message)
+  }
 
   // Direct L2 scene file read when a path is specified.
   if (cleanPath !== '') {
-    const scene = await readL2Scene($, api, selection, cleanPath)
+    const scene = blockId !== ''
+      ? await readL2Scene($, api, selection, cleanPath)
+      : { path: cleanPath, body: '', updatedAt: undefined }
     if (scene.body !== '') {
       return [{
         id: scene.path,
@@ -853,12 +875,13 @@ export async function recallMemories(
     return []
   }
 
-  const sources: Array<{ blockId: string; sourceName?: string }> = [{ blockId }]
+  const sources: Array<{ blockId: string; sourceName?: string }> = blockId !== '' ? [{ blockId }] : []
   if (includeBorrowed) {
     for (const borrowed of blockInfo.borrowed.slice(0, 2)) {
       sources.push({ blockId: borrowed.blockId, sourceName: borrowed.agentName })
     }
   }
+  if (sources.length === 0) requireOwnBlockId(blockInfo)
 
   for (const layer of layers) {
     if (layer === 'L3') {
@@ -876,8 +899,8 @@ export async function recallMemories(
               ...(src.sourceName ? { sourceName: src.sourceName } : {}),
             })
           }
-        } catch {
-          continue
+        } catch (error) {
+          recordError(error)
         }
       }
       continue
@@ -919,8 +942,8 @@ export async function recallMemories(
             })
             if (collected.length >= limit * 2) break
           }
-        } catch {
-          continue
+        } catch (error) {
+          recordError(error)
         }
       }
       continue
@@ -934,7 +957,8 @@ export async function recallMemories(
         data = cleanQuery !== ''
           ? await chatMemory($, api, 'search', { block_id: src.blockId, layer, query: cleanQuery, limit: perSourceLimit })
           : await chatMemory($, api, 'layer', { block_id: src.blockId, layer, limit: perSourceLimit, offset: 0 })
-      } catch {
+      } catch (error) {
+        recordError(error)
         continue
       }
       const items = Array.isArray(data.items) ? data.items.map(asObject) : []
@@ -957,6 +981,8 @@ export async function recallMemories(
     }
     if (collected.length >= limit * 2) break
   }
+  // An outage must not look like "no matching memories".
+  if (collected.length === 0 && errors[0]) throw new Error(errors[0])
   return collected
 }
 
@@ -978,7 +1004,7 @@ export async function browseMemories(
   const info = await getBlockInfo($, api, selection.teamId, selection.agentId, true)
   const targetBlockId = options?.blockIdOverride && options.blockIdOverride.trim() !== ''
     ? options.blockIdOverride.trim()
-    : info.blockId
+    : requireOwnBlockId(info)
   const trimmed = query.trim()
   const range = options?.timeRange ?? 'all'
   const now = await $.clock.now()
@@ -1038,7 +1064,7 @@ export async function updateMemory(
   content: string,
   summary?: string,
 ) {
-  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId)
+  const blockId = requireOwnBlockId(await getBlockInfo($, api, selection.teamId, selection.agentId))
   const payload: Record<string, unknown> = { block_id: blockId, layer, content }
   if (layer !== 'L3') payload.id = id
   if (layer === 'L2' && summary !== undefined) payload.summary = summary
@@ -1051,14 +1077,17 @@ export async function deleteMemoryItems(
   selection: AgentMemorySelection,
   layer: 'L0' | 'L1',
   ids: readonly string[],
-) {
+): Promise<{ deletedCount: number | null }> {
   const cleanIds = ids.map(id => id.trim()).filter(Boolean)
   if (cleanIds.length === 0) throw new Error('ids cannot be empty')
-  const { blockId } = await getBlockInfo($, api, selection.teamId, selection.agentId)
+  const blockId = requireOwnBlockId(await getBlockInfo($, api, selection.teamId, selection.agentId))
   const payload: Record<string, unknown> = layer === 'L0'
     ? { block_id: blockId, layer: 'L0', message_ids: cleanIds }
     : { block_id: blockId, layer: 'L1', ids: cleanIds }
-  return chatMemory($, api, 'layer-delete', payload)
+  const data = await chatMemory($, api, 'layer-delete', payload)
+  const deletedCount = typeof data.deleted_count === 'number' && Number.isFinite(data.deleted_count) ? data.deleted_count : null
+  if (deletedCount === 0) throw new Error(`Hub deleted no ${layer} entries; check the ids and ownership.`)
+  return { deletedCount }
 }
 
 export async function listKnowledgeResources($: ApiHost, api: AgentMemoryApiContext, teamId: string): Promise<KnowledgeResource[]> {
@@ -1103,6 +1132,8 @@ export async function listAllKnowledgeResources($: ApiHost, api: AgentMemoryApiC
   return merged
 }
 
+const BINDINGS_FAILURE_TTL_MS = 30000
+
 export async function getAgentBindings(
   $: ApiHost,
   api: AgentMemoryApiContext,
@@ -1112,7 +1143,8 @@ export async function getAgentBindings(
   if (agentId === '' || !api.config.respectBindings) return null
   const now = await $.clock.now()
   const cached = api.bindingsCache.get(agentId)
-  if (!force && cached && now - cached.at < api.config.refreshMs * 6) return cached.value
+  const ttlMs = api.config.refreshMs * 6
+  if (!force && cached && now - cached.at < ttlMs) return cached.value
   try {
     const data = await kernel($, api, '/v3/meta/agent-fixed-asset/list-with-detail', {
       agent_id: agentId,
@@ -1138,8 +1170,10 @@ export async function getAgentBindings(
     api.bindingsCache.set(agentId, { at: now, value })
     return value
   } catch {
-    api.bindingsCache.set(agentId, { at: now, value: null })
-    return null
+    // Keep the last known bindings through an outage and retry soon, so a blip does not widen the scope.
+    const value = cached?.value ?? null
+    api.bindingsCache.set(agentId, { at: now - ttlMs + Math.min(ttlMs, BINDINGS_FAILURE_TTL_MS), value })
+    return value
   }
 }
 
@@ -1147,13 +1181,13 @@ export async function getScopedResources(
   $: ApiHost,
   api: AgentMemoryApiContext,
   selection: { teamId: string; agentId: string },
-): Promise<{ items: KnowledgeResource[]; bindings: AgentMemoryBindings | null }> {
+): Promise<{ items: KnowledgeResource[]; bindings: AgentMemoryBindings | null; bindingsUnavailable: boolean }> {
   const items = await listAllKnowledgeResources($, api)
-  if (selection.agentId === '') return { items, bindings: null }
+  if (selection.agentId === '') return { items, bindings: null, bindingsUnavailable: false }
   const bindings = await getAgentBindings($, api, selection.agentId)
-  if (!bindings) return { items, bindings: null }
+  if (!bindings) return { items, bindings: null, bindingsUnavailable: api.config.respectBindings }
   const allowed = new Set([...bindings.wikis, ...bindings.graphs])
-  return { items: items.filter(item => allowed.has(item.knowledge_id)), bindings }
+  return { items: items.filter(item => allowed.has(item.knowledge_id)), bindings, bindingsUnavailable: false }
 }
 
 export async function listKnowledgeTools(

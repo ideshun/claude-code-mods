@@ -2,6 +2,26 @@
 
 All notable changes to the **agent-memory** Claude Code plugin are documented in this file.
 
+## [Unreleased]
+
+### Security
+- **Forged host control tags are neutralized**: `<system-reminder>`, `<function_calls>`, and similar host-reserved tags inside Hub memories, team / expert names, `am_memory_search` output, and `am_knowledge_call` output can no longer pose as system instructions.
+- **Borrowed memory is never treated as the expert's own**: when the Hub returns only borrowed blocks, own reads, `am_memory_update`, and `am_memory_delete` now fail instead of targeting another expert's block. Borrowed memories stay readable.
+
+### Fixed
+- **Inactive sessions make no Hub requests from tools**: all `am_*` tools return the inactive reason in ignored / non-allowlisted workspaces.
+- **Catalog sync and spare-workspace recovery retry again**: single-flight promises were never released, so one failed attempt disabled retries for the whole session. Automatic retries wait 30 s after a failure.
+- **`am_memory_delete` reports what the Hub deleted**: zero deletions is an error, and partial deletions are stated.
+- **`am_memory_search`**: `limit` applies per layer so `L1` no longer crowds out `L0`, and recall failures are reported instead of "no matching memories".
+- **`am_skill_search`** finds bound skills that rank below `top_k` in the team library.
+- **L2 / L3 edits via `am_memory_update`** refresh the injected persona in the same session.
+- **`/clear` and `/resume`** no longer carry the previous transcript or task into skill extraction (`/branch` keeps them).
+- **`/expert import-local`** rejects unknown arguments instead of importing everything.
+- **Binding-service outages** keep the last known bindings. With none known, tools still fall back to team scope but say so, and the knowledge index is not injected.
+- **Workspace rules merged from other install identities** now also hide the selector bar and are no longer copied into the runtime lists.
+- **`loadTeamSharedExperts`** now applies to `/expert list`, `/expert use`, fuzzy `am_expert_switch`, and the Experts pane.
+- **Flight recorder** logs prompt length instead of prompt text and is capped at about 256K characters.
+
 ## [1.0.6] - 2026-12-28
 
 ### Added

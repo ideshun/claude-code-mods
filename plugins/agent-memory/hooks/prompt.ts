@@ -41,9 +41,13 @@ export function escapeAttribute(value: string) {
   }[ch] ?? ch))
 }
 
-/** Memory bodies are untrusted data from the Hub and must not close XML wrappers early. */
+/** Host-reserved control tags that the model may treat as system instructions when they appear in context. */
+const HOST_CONTROL_TAG_RE = /<\/?\s*(?:system[-_]reminder|task-notification|local-command-[\w-]+|command-(?:name|message|args)|function_(?:calls|results)|antml:[\w-]+)\b[^>]*(?:>|$)/gi
+
+/** Memory bodies are untrusted data from the Hub: they must not close XML wrappers early or forge host control tags. */
 export function quarantine(body: string) {
   return String(body ?? '')
+    .replace(HOST_CONTROL_TAG_RE, '［tag］')
     .replace(/<\/?agent-memory[^>]*>/gi, '［tag］')
     .replace(/<\/?available_skills[^>]*>/gi, '［tag］')
     .replace(/<\/?agent-memory-skills[^>]*>/gi, '［tag］')
@@ -70,11 +74,11 @@ export function formatSessionContextBlock(
     '<session_context>',
     '[Team]',
     `id: ${selection.teamId}`,
-    `name: ${selection.teamName}`,
+    `name: ${quarantine(selection.teamName)}`,
     '',
     '[Agent]',
     `id: ${detail.agentId || selection.agentId}`,
-    `name: ${detail.name || selection.agentName}`,
+    `name: ${quarantine(detail.name || selection.agentName)}`,
   ]
   if (detail.description.trim() !== '') {
     lines.push(`description: ${quarantine(detail.description.trim())}`)

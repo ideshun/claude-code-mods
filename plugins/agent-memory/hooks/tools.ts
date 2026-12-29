@@ -1,5 +1,5 @@
 import type { CoreEngineInterface, ToolSpec } from 'claude-code'
-import type { AgentMemorySelection } from '../types'
+import type { AgentMemoryHit, AgentMemorySelection } from '../types'
 import {
   callKnowledgeTool,
   createSkill,
@@ -28,9 +28,12 @@ import type {
   SkillSummary,
 } from './api'
 import { parseLayers } from './config'
-import { trimSkillIndex } from './prompt'
+import { quarantine, trimSkillIndex } from './prompt'
 
 const TOOL_TEXT_LIMIT = 12000
+/** Hub cannot filter skill search by binding, so fetch its maximum and filter locally. */
+const BOUND_SKILL_SEARCH_TOP_K = 50
+const BINDINGS_UNAVAILABLE_NOTE = '（注意：专家绑定接口暂不可用，当前结果为团队范围，未按专家绑定过滤）'
 
 export const TOOL_NAMES = {
   expertList: 'am_expert_list',
@@ -390,7 +393,7 @@ export async function registerAssetTools($: Pick<CoreEngineInterface, 'tool'>): 
 
 type ScopedSkillsResult = {
   boundIds: ReadonlySet<string> | null
-  source: 'none' | 'bindings' | 'listing'
+  source: 'none' | 'bindings' | 'listing' | 'unavailable'
 }
 
 /**
@@ -398,7 +401,7 @@ type ScopedSkillsResult = {
  * - When `respectBindings` is false or no expert is selected -> team scope (`boundIds: null`).
  * - When `respectBindings` is true -> prefer structured `getAgentBindings().skills`;
  *   fall back to parsing `/v3/skill/listing` only when the bindings endpoint is unavailable;
- *   if neither binding source is available, fail open conservatively to team scope.
+ *   if neither binding source is available, fail open to team scope and report `unavailable` so callers can say so.
  */
 async function resolveScopedSkillIds(
   $: ApiHost,
@@ -419,7 +422,7 @@ async function resolveScopedSkillIds(
       return { boundIds: new Set(ids), source: 'listing' }
     }
   }
-  return { boundIds: null, source: 'none' }
+  return { boundIds: null, source: 'unavailable' }
 }
 
 function findExactSkillHit(hits: readonly SkillSummary[], rawSkill: string): SkillSummary | undefined {
@@ -448,19 +451,19 @@ export async function executeAssetTool(
   options?: ToolExecutionOptions,
 ): Promise<string> {
   if (toolName === FULL_TOOL_NAMES.knowledgeResources) {
-    const { items, bindings } = await getScopedResources($, api, scope)
+    const { items, bindings, bindingsUnavailable } = await getScopedResources($, api, scope)
     const text = formatKnowledgeList(scope, items, {
       kind: typeof rawInput.kind === 'string' ? rawInput.kind : undefined,
       filter: typeof rawInput.filter === 'string' ? rawInput.filter : undefined,
     })
-    if (!bindings) return `${text}\n（当前为团队范围视图）`
+    if (!bindings) return `${text}\n${bindingsUnavailable ? BINDINGS_UNAVAILABLE_NOTE : '（当前为团队范围视图）'}`
     return `${text}\n范围：当前专家在 Hub 绑定的资产（wiki ${bindings.wikis.length} 个 / code-graph ${bindings.graphs.length} 个）。`
   }
 
   if (toolName === FULL_TOOL_NAMES.knowledgeCall) {
     const knowledgeId = String(rawInput.knowledge_id ?? '').trim()
     if (knowledgeId === '') throw new Error('knowledge_id 不能为空')
-    const { items, bindings } = await getScopedResources($, api, scope)
+    const { items, bindings, bindingsUnavailable } = await getScopedResources($, api, scope)
     const resource = items.find(item => item.knowledge_id === knowledgeId)
     if (!resource) {
       throw new Error(
@@ -472,14 +475,15 @@ export async function executeAssetTool(
     const toolNameArg = typeof rawInput.tool_name === 'string' ? rawInput.tool_name.trim() : ''
     if (toolNameArg === '') {
       const tools = await listKnowledgeTools($, api, resource.service_url, knowledgeId)
-      return clip(formatToolsList(resource, tools))
+      const listText = clip(formatToolsList(resource, tools))
+      return bindingsUnavailable ? `${listText}\n${BINDINGS_UNAVAILABLE_NOTE}` : listText
     }
     const params = rawInput.params && typeof rawInput.params === 'object' && !Array.isArray(rawInput.params)
       ? (rawInput.params as Record<string, unknown>)
       : {}
     const data = await callKnowledgeTool($, api, resource.service_url, knowledgeId, toolNameArg, params)
-    if (typeof data.text === 'string') return clip(data.text)
-    return clip(JSON.stringify(data, null, 2))
+    const text = clip(quarantine(typeof data.text === 'string' ? data.text : JSON.stringify(data, null, 2)))
+    return bindingsUnavailable ? `${text}\n${BINDINGS_UNAVAILABLE_NOTE}` : text
   }
 
   if (toolName === FULL_TOOL_NAMES.wikiWrite) {
@@ -492,7 +496,10 @@ export async function executeAssetTool(
     if (wikiId === '') throw new Error('wiki_id 不能为空')
     if (filename === '') throw new Error('filename 不能为空')
     if (content === '') throw new Error('content 不能为空')
-    const { items, bindings } = await getScopedResources($, api, scope)
+    const { items, bindings, bindingsUnavailable } = await getScopedResources($, api, scope)
+    if (bindingsUnavailable) {
+      throw new Error('专家绑定接口暂不可用，已暂停 Wiki 写入以避免写入未绑定资源；请稍后重试或将 respectBindings 设为 false。')
+    }
     const resource = items.find(item => item.knowledge_id === wikiId && item.type !== 'code-graph')
     if (!resource) {
       throw new Error(
@@ -522,25 +529,45 @@ export async function executeAssetTool(
     }
     const rawLimit = Number(rawInput.limit)
     const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(10, Math.round(rawLimit))) : 5
-    const hits = (await recallMemories($, api, scope, query, {
-      layers,
-      limit,
-      ...(path !== '' ? { path } : {}),
-      includeBorrowed: options?.includeBorrowedMemories ?? api.config.includeBorrowedMemories,
-    })).slice(0, limit)
+    const includeBorrowed = options?.includeBorrowedMemories ?? api.config.includeBorrowedMemories
+    const hits: AgentMemoryHit[] = []
+    const failures: string[] = []
+    if (path !== '') {
+      hits.push(...await recallMemories($, api, scope, query, { layers, limit, path, includeBorrowed }))
+    } else {
+      // `limit` applies per layer: query layers separately so a full L1 cannot crowd out L0.
+      for (const layer of layers) {
+        const layerErrors: string[] = []
+        const layerHits = await recallMemories($, api, scope, query, {
+          layers: [layer],
+          limit,
+          includeBorrowed,
+          onError: message => layerErrors.push(message),
+        }).catch((error: unknown) => {
+          if (layerErrors.length === 0) layerErrors.push(error instanceof Error ? error.message : String(error))
+          return [] as AgentMemoryHit[]
+        })
+        hits.push(...layerHits.slice(0, limit))
+        if (layerErrors[0]) failures.push(`${layer}: ${layerErrors[0]}`)
+      }
+    }
+    if (hits.length === 0 && failures.length > 0) {
+      throw new Error(`记忆检索失败（不代表没有相关记忆）：${failures.join('；')}`)
+    }
     if (hits.length === 0) {
       return path !== ''
         ? `在「${scope.teamName} / ${scope.agentName}」中未找到 L2 场景文件「${path}」。`
         : `在「${scope.teamName} / ${scope.agentName}」的 ${layers.join('/')} 层没有命中相关记忆。`
     }
-    return clip(
+    const text = clip(
       hits
         .map((hit, index) => {
-          const src = hit.sourceName ? ` · 借入:${hit.sourceName}` : ''
-          return `${index + 1}. (${hit.layer}${hit.title && hit.layer === 'L2' ? ` ${hit.title}` : ''}${src}) ${hit.body}${hit.id ? `\n   id=${hit.id}` : ''}`
+          const src = hit.sourceName ? ` · 借入:${quarantine(hit.sourceName)}` : ''
+          return `${index + 1}. (${hit.layer}${hit.title && hit.layer === 'L2' ? ` ${quarantine(hit.title)}` : ''}${src}) ${quarantine(hit.body)}${hit.id ? `\n   id=${hit.id}` : ''}`
         })
         .join('\n\n'),
     )
+    return failures.length > 0 ? `${text}\n\n（部分记忆源检索失败，结果可能不完整：${failures.join('；')}）` : text
   }
 
   if (toolName === FULL_TOOL_NAMES.memoryUpdate) {
@@ -565,9 +592,13 @@ export async function executeAssetTool(
     const rawIds = Array.isArray(rawInput.ids) ? rawInput.ids : []
     const ids = rawIds.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 20)
     if (ids.length === 0) throw new Error('ids 不能为空')
-    await deleteMemoryItems($, api, scope, layer, ids)
-    await onMemoryUpdated({ layer, id: `deleted:${ids.length}`, chars: 0 })
-    return `已删除 ${layer} 记忆 ${ids.length} 条（${ids.join(', ')}）。`
+    const { deletedCount } = await deleteMemoryItems($, api, scope, layer, ids)
+    await onMemoryUpdated({ layer, id: `deleted:${deletedCount ?? ids.length}`, chars: 0 })
+    if (deletedCount === null) return `已提交 ${layer} 记忆删除请求（${ids.join(', ')}），服务端未返回删除条数。`
+    if (deletedCount < ids.length) {
+      return `请求删除 ${layer} 记忆 ${ids.length} 条，服务端实际删除 ${deletedCount} 条（${ids.join(', ')}）；请重新检索确认剩余条目。`
+    }
+    return `已删除 ${layer} 记忆 ${deletedCount} 条（${ids.join(', ')}）。`
   }
 
   if (toolName === FULL_TOOL_NAMES.skillSearch) {
@@ -575,20 +606,20 @@ export async function executeAssetTool(
     if (query === '') throw new Error('query 不能为空')
     const rawTopK = Number(rawInput.top_k)
     const topK = Number.isFinite(rawTopK) ? Math.max(1, Math.min(20, Math.round(rawTopK))) : 5
-    const found = await searchSkills($, api, scope.teamId, query, topK)
-    const { boundIds } = await resolveScopedSkillIds($, api, scope)
-    const hits = boundIds ? found.filter(item => boundIds.has(item.skill_id)) : found
+    const { boundIds, source } = await resolveScopedSkillIds($, api, scope)
+    const found = await searchSkills($, api, scope.teamId, query, boundIds ? BOUND_SKILL_SEARCH_TOP_K : topK)
+    const hits = (boundIds ? found.filter(item => boundIds.has(item.skill_id)) : found).slice(0, topK)
     if (hits.length === 0) {
       if (boundIds && found.length > 0) {
-        const names = [...new Set(found.map(item => item.name).filter(Boolean))]
-        return `「${query}」在团队技能库命中 ${found.length} 个技能（${names.join('、')}），但均未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。如需使用，请在 Hub 为当前专家绑定对应技能，或将 respectBindings 设为 false 后重试；当前专家已绑定技能请参考 <agent-memory-skills>。`
+        const names = [...new Set(found.map(item => item.name).filter(Boolean))].slice(0, 5)
+        return `「${query}」在团队技能库命中 ${found.length} 个技能（如 ${names.join('、')}），但均未绑定给当前专家（当前已启用 respectBindings 绑定范围限制）。如需使用，请在 Hub 为当前专家绑定对应技能，或将 respectBindings 设为 false 后重试；当前专家已绑定技能请参考 <agent-memory-skills>。`
       }
       return `团队「${scope.teamName}」的技能库里没有匹配「${query}」的技能。`
     }
     const text = hits
       .map((hit, index) => `${index + 1}. ${hit.name} (id=${hit.skill_id}, v${hit.version ?? '?'})\n   ${hit.description.replace(/\s+/g, ' ')}`)
       .join('\n')
-    return clip(text)
+    return source === 'unavailable' ? `${clip(text)}\n${BINDINGS_UNAVAILABLE_NOTE}` : clip(text)
   }
 
   if (toolName === FULL_TOOL_NAMES.skillRead) {
@@ -599,7 +630,7 @@ export async function executeAssetTool(
     if (boundIds?.has(rawSkill) || /^skl[-_]/.test(rawSkill)) {
       skillId = rawSkill
     } else {
-      const hits = await searchSkills($, api, scope.teamId, rawSkill, 10)
+      const hits = await searchSkills($, api, scope.teamId, rawSkill, boundIds ? BOUND_SKILL_SEARCH_TOP_K : 10)
       if (boundIds) {
         const boundHits = hits.filter(item => boundIds.has(item.skill_id))
         const exactBound = findExactSkillHit(boundHits, rawSkill)

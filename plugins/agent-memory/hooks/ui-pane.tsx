@@ -14,6 +14,7 @@ import type {
   AgentMemoryTimeRange,
   AgentMemoryUiState,
 } from '../types'
+import { isUsableExpert } from './api'
 import { ALL_LAYERS, effectiveFlags, explainEndpointReason, isConfigured, kernelBaseOf, keyHintOf } from './config'
 import type { AgentMemoryConfig } from './config'
 import { msg, truncate } from './i18n'
@@ -283,7 +284,7 @@ export function renderAgentMemoryPane({
   if (ui.tab === 'experts') {
     const needle = ui.search.trim()
     const rawAgents = activeTeamId ? (catalog.agentsByTeam[activeTeamId] ?? []) : []
-    const ownedAgents = rawAgents.filter(agent => agent.owned)
+    const ownedAgents = rawAgents.filter(agent => isUsableExpert(agent, config.loadTeamSharedExperts))
     const hiddenOtherCount = rawAgents.length - ownedAgents.length
     const filteredAgents = needle === ''
       ? ownedAgents
@@ -559,7 +560,7 @@ export function renderAgentMemoryPane({
                     const active = catalog.selection?.agentId === agent.agentId && catalog.selection?.teamId === activeTeamId
                     const isDefault = serverDefault?.agentId === agent.agentId && serverDefault?.teamId === activeTeamId
                     const badgeReserve = (active && isDefault) ? 16 : (active || isDefault) ? 9 : 2
-                    const nameText = truncate(agent.name, Math.max(36, maxWidth - badgeReserve))
+                    const nameText = truncate(agent.owned ? agent.name : `${agent.name}${msg(locale, '（共享）', ' (shared)')}`, Math.max(36, maxWidth - badgeReserve))
                     const descBudget = Math.max(0, maxWidth - badgeReserve - nameText.length - 2)
                     const desc = agent.description && descBudget >= 8 ? truncate(agent.description, descBudget) : ''
                     return (

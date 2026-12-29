@@ -119,7 +119,7 @@ claude --plugin-dir /path/to/claude-code-mods/plugins/agent-memory
 > 4. `defaultAgentId` →
 > 5. First owned expert (if `autoSelectExpert = true`).
 >
-> Only experts owned by your `userKey` (`owner_user_id` match) are selectable; non-owned experts are hidden automatically.
+> By default only experts owned by your `userKey` (`owner_user_id` match) are selectable. Enable `loadTeamSharedExperts` to include team-shared experts; teammates' private experts always stay hidden.
 
 ### 3. Memory Recall & Context Injection
 

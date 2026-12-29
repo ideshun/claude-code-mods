@@ -65,7 +65,7 @@ Claude Desktop 3p 的会话先在 `~/.claude/spares/spare-*` 内部工作区启�
 3. 恢复后重跑激活判定并 `invalidateUi`。**此机制勿删**，删除即复现"配 allowlist 就不弹卡片"。
 
 ### 4.3 飞行记录仪（诊断首选工具）
-`amDebugLog`（register.tsx）把关键事件追加到 `~/.agent-memory-debug.log`（`$.fs.read`+`write` 实现，无敏感信息）：`init-done`（初始化全量状态：entrypoint/cwd/e_cwd/stale/configured/keyHint/cfgAllow/runtimeAllow/active/reason/selection/firstTurnConfirmed）、`prompt.submit`、`ask:enter`/`ask:error`（首轮弹窗进入与被引擎拒绝的具体报错）、`render:AbovePrompt`（每次渲染判定：surface/supports/active/reason/barPicker）、`workspace-recovered`/`recover-attempt`（spare 恢复）。**任何"卡片不弹/不注入"问题先读这个文件**，正常样例（CLI 跑一次）与异常样例对照即可定位断点。
+`amDebugLog`（register.tsx）把关键事件追加到 `~/.agent-memory-debug.log`（`$.fs.read`+`write` 实现，不含密钥与提问原文，仅记录提问字数；含本机目录与专家名，对外分享前需脱敏；超过约 256K 字符自动丢弃最旧记录）：`init-done`（初始化全量状态：entrypoint/cwd/e_cwd/stale/configured/keyHint/cfgAllow/runtimeAllow/active/reason/selection/firstTurnConfirmed）、`prompt.submit`、`ask:enter`/`ask:error`（首轮弹窗进入与被引擎拒绝的具体报错）、`render:AbovePrompt`（每次渲染判定：surface/supports/active/reason/barPicker）、`workspace-recovered`/`recover-attempt`（spare 恢复）。**任何"卡片不弹/不注入"问题先读这个文件**，正常样例（CLI 跑一次）与异常样例对照即可定位断点。
 
 ### 4.4 冷启动竞态
 消息可能先于 `session.start` 初始化到达（实测 Desktop 冷启动 2 秒内可达）。`prompt.submit/compose` 以 `waitForInitReady`（initReady gate，8s 兜底超时）等待基础状态就绪，避免首轮确认被静默跳过。init 里的 `hasHistory` 分支兜底恢复被抢先的会话。
